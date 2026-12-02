@@ -509,7 +509,7 @@ if ANBP_USE:
     npix = npix[(npix<ANBP_MAX_NPIX) & (npix>ANBP_MIN_NPIX)] # gets rid of anything too big (e.g. background)
     coms = np.array(center_of_mass(badmap.T, labels.T, ulabels))
     tab = Table([ulabels, npix], names=['label', 'npix'])
-    coords = wcs.all_pix2world(coms, 1)
+    coords = wcs.all_pix2world(coms, 0) # center_of_mass is 0-indexed, like sep
     tab['ra'] = coords.T[0]
     tab['dec'] = coords.T[1]
     from webb_tools import crossmatch
