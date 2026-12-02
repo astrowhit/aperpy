@@ -80,6 +80,7 @@ ALPHA = 0.3
 BETA = 0.15
 PYPHER_R = 3e-3
 MAGLIM = (18.0, 24.0)
+PSF_EXCLUDE_POSITIONS = [] # [(x, y, half_width), ...] in 0-indexed pixels of the PSF source images; peaks inside these boxes never enter the PSF stack
 PSF_FOV = 4 # arcsec
 
 ### BACKGROUNDS

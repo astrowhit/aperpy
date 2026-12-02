@@ -299,8 +299,8 @@ def get_filename(imagedir, filt, skyext=''):
 
 def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.,2.,4.,7.5], range=[0,4], mag_lim = 24.0,
                threshold_min = -0.5, threshold_mode=[-0.2,0.2], shift_lim=2, zp=28.9, instars=None, showme=True, label='',
-               outdir='./', plotdir='./'):
-    
+               outdir='./', plotdir='./', exclude_positions=None):
+
 
     # range = [0, 2]
     # radii = [0.5,1.,2.,4.,7.5]
@@ -324,12 +324,12 @@ def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.
     peaks.rename_column('x_peak','x')
     peaks.rename_column('y_peak','y')
 
-    # forcibly remove Katy Perry
-    kp_x, kp_y = 5242, 6457
-    bad_x = np.abs(peaks['x'] - kp_x) < 25
-    bad_y = np.abs(peaks['y'] - kp_y) < 25
-    bad = bad_x & bad_y
-    peaks = peaks[~bad]
+    # drop peaks inside user-excluded boxes (e.g. a bright star that must never enter the stack)
+    if exclude_positions:
+        bad = np.zeros(len(peaks), dtype=bool)
+        for ex_x, ex_y, ex_hw in exclude_positions:  # 0-indexed px, px, box half-width in px
+            bad |= (np.abs(peaks['x'] - ex_x) < ex_hw) & (np.abs(peaks['y'] - ex_y) < ex_hw)
+        peaks = peaks[~bad]
 
     ra,dec = wcs.all_pix2world(peaks['x'], peaks['y'], 0)
     peaks['ra'] = ra

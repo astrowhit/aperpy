@@ -20,6 +20,10 @@ sys.path.insert(0, PATH_CONFIG)
 from config import DIR_PSFS, PIXEL_SCALE, DIR_OUTPUT, PSF_FOV, FILTERS, PHOT_ZP, \
                 MATCH_BAND, SKYEXT, DIR_KERNELS, OVERSAMPLE, ALPHA, BETA, PYPHER_R, MAGLIM, LW_FILTERS
 from psf_tools import *
+try:
+    from config import PSF_EXCLUDE_POSITIONS
+except ImportError:  # older configs predate this option
+    PSF_EXCLUDE_POSITIONS = []
 
 def find_one(pattern):
     # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu)
@@ -67,7 +71,8 @@ for pfilt in use_filters:
         print(filename)
         print(starname)
 
-        peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir, label=pfilt, zp=PHOT_ZP[pfilt])
+        peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir, label=pfilt, zp=PHOT_ZP[pfilt],
+                                  exclude_positions=PSF_EXCLUDE_POSITIONS)
 
         print(f'Found {len(peaks)} bright sources')
 
