@@ -21,24 +21,29 @@ else:
     convolve_func = convolve
     convolve_kwargs = {}
 
+def is_stale(out, inputs):
+    # rebuild if missing or older than any input (sci, wht, kernel) -- existing maps used to be reused silently
+    return (not os.path.exists(out)) or os.path.getmtime(out) < max(os.path.getmtime(p) for p in inputs)
+
 for filename in SCI_FILENAMES:
+
     outsciname = filename.replace(f'{SKYEXT}.fits', f'{SKYEXT}_{KERNEL}-matched.fits')
     outwhtname=filename.replace(f'_sci{SKYEXT}.fits', f'_wht_{KERNEL}-matched.fits')
-    if os.path.exists(outsciname) and os.path.exists(outwhtname):
-        print(outsciname, outwhtname)
-        print(f'Convolved images exist, I will not overwrite')
-        continue
 
-    haveit = False
-    while not haveit:
-        for band in FILTERS:
-            if band in filename:
-                haveit = True
-                break
-    if not haveit:
-        print(f'Valid band not found in filename {filename}! Check your config for requested bands!')
-        sys.exit()
+    # exact filename token: 'f606w' must not match an 'f606wu' file
+    bands = [b for b in FILTERS if f'_{b}_' in os.path.basename(filename)]
+    if len(bands) != 1:
+        print(f'Expected exactly one configured band in filename {filename}, found {bands}! Check your config for requested bands!')
+        sys.exit(1)
+    band = bands[0]
     fn_weight = filename.replace(DIR_OUTPUT, DIR_IMAGES).replace(WHT_REPLACE[0], WHT_REPLACE[1])
+    fn_kernel = os.path.join(DIR_KERNELS, f'{band}_kernel.fits')
+    inputs = [filename, fn_weight] + ([fn_kernel] if band != KERNEL else [])
+    sci_stale, wht_stale = is_stale(outsciname, inputs), is_stale(outwhtname, inputs)
+    if not (sci_stale or wht_stale):
+        print(outsciname, outwhtname)
+        print(f'Convolved images exist and are newer than their inputs, skipping')
+        continue
     print(band)
     print('  science image: ', filename)
     print('  weight image: ', fn_weight)
@@ -48,14 +53,13 @@ for filename in SCI_FILENAMES:
     if band != KERNEL:
         print(f'  PSF-matching sci {band} to {KERNEL}')
         tstart = time.time()
-        fn_kernel = os.path.join(DIR_KERNELS, f'{band}_kernel.fits')
         print('  using kernel ', fn_kernel.split('/')[-1])
         kernel = fits.getdata(fn_kernel)
         kernel /= np.sum(kernel)
 
-        weight = hdul_wht[0].data
+        weight = hdul_wht[-1].data
 
-        if not os.path.exists(outsciname):
+        if sci_stale:
             print('Running science image convolution...')
             hdul[0].data = convolve_func(hdul[0].data, kernel, **convolve_kwargs).astype(np.float32)
             print('convolved...')
@@ -67,7 +71,7 @@ for filename in SCI_FILENAMES:
             print(outsciname)
             print(f'{band.upper()} convolved science image exists, I will not overwrite')
 
-        if not os.path.exists(outwhtname):
+        if wht_stale:
             print('Running weight image convolution...')
             err = np.where(weight==0, 0, 1/np.sqrt(weight))
             err_conv = convolve_func(err, kernel, **convolve_kwargs).astype(np.float32)

@@ -33,6 +33,11 @@ for filename in SCI_FILENAMES:
     fn_wht = filename.replace('sci', 'wht')
     print(fn_sci.split('/')[-1])
 
+    outfname = filename.replace('.fits', f'_skysub{BACKTYPE}.fits').replace(DIR_IMAGES, DIR_OUTPUT)
+    if os.path.exists(outfname):
+        print('File exists! Continuing...')
+        continue
+
     head = fits.getheader(fn_sci)
     img = fits.getdata(fn_sci)
     wht = fits.getdata(fn_wht)

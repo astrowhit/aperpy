@@ -4,7 +4,7 @@ from astropy.io import fits
 import numpy as np
 import os, sys
 from astropy.nddata import block_reduce
-from photutils.psf import create_matching_kernel, SplitCosineBellWindow
+from photutils.psf_matching import create_matching_kernel, SplitCosineBellWindow
 from scipy.ndimage import zoom
 from astropy.visualization import simple_norm
 from photutils.centroids import centroid_2dg
@@ -17,6 +17,16 @@ sys.path.insert(0, PATH_CONFIG)
 from config import DIR_PSFS, PIXEL_SCALE, DIR_OUTPUT, PSF_FOV, FILTERS, PHOT_ZP, \
                 MATCH_BAND, SKYEXT, DIR_KERNELS, OVERSAMPLE, ALPHA, BETA, PYPHER_R, MAGLIM, LW_FILTERS
 from psf_tools import *
+
+def find_one(pattern):
+    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu)
+    hits = glob.glob(pattern)
+    if len(hits) != 1:
+        sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
+    return hits[0]
+
+def psf_pattern(band):
+    return DIR_PSFS + f'*{band.lower()}_psf.fits'  # '*f606w_psf.fits' does not match 'f606wu_psf.fits'
 
 method = 'pypher'
 pypher_r = PYPHER_R
@@ -32,7 +42,7 @@ if not os.path.exists(plotdir):
 target_filter = MATCH_BAND
 image_dir = DIR_OUTPUT
 print('target filter',target_filter)
-hdr = fits.getheader(glob.glob(os.path.join(DIR_OUTPUT, f'*{target_filter}*sci{SKYEXT}.fits*'))[0])
+hdr = fits.getheader(find_one(os.path.join(DIR_OUTPUT, f'*_{target_filter}_*sci{SKYEXT}.fits*')))
 
 window = SplitCosineBellWindow(alpha=ALPHA, beta=BETA)
 
@@ -40,56 +50,61 @@ use_filters = [MATCH_BAND] + [f for f in FILTERS if f != MATCH_BAND]
 for pfilt in use_filters:
     print()
     print(f'Finding stars for {pfilt}...')
-    filename = glob.glob(os.path.join(DIR_OUTPUT, f'*{pfilt}*sci{SKYEXT}.fits*'))[0]
+    filename = find_one(os.path.join(DIR_OUTPUT, f'*_{pfilt}_*sci{SKYEXT}.fits*'))
     suffix = '.fits' + filename.split('.fits')[-1]
     starname = filename.replace(suffix, '_star_cat.fits').replace(DIR_OUTPUT, DIR_PSFS)
     outname = os.path.join(DIR_PSFS, f'{pfilt}.fits')
 
-    if len(glob.glob(DIR_PSFS+'*'+pfilt.lower()+'*'+'psf.fits')) > 0:
+    if len(glob.glob(psf_pattern(pfilt))) > 0:
         print(f'PSFs already exist for {pfilt} -- skipping!')
         if pfilt == target_filter:
-            target_psf = fits.getdata(glob.glob(DIR_PSFS+'*'+target_filter.lower()+'*'+'psf.fits')[0])
+            target_psf = fits.getdata(find_one(psf_pattern(target_filter)))
 
-    print(filename)
-    print(starname)
+    else:
+        print(filename)
+        print(starname)
 
-    peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir, label=pfilt, zp=PHOT_ZP[pfilt])
+        peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir, label=pfilt, zp=PHOT_ZP[pfilt])
 
-    print(f'Found {len(peaks)} bright sources')
+        print(f'Found {len(peaks)} bright sources')
 
-    snr_lim = 1000
-    sigma = 2.8 #if pfilt in ['f090w'] else 4.0
-    showme=False
+        snr_lim = 1000
+        if 'wu_' in filename:
+            snr_lim = 10
+        sigma = 2.8 #if pfilt in ['f090w'] else 4.0
+        showme=False
 
-    maglim = MAGLIM
-    ok = (peaks['mag'] > maglim[0]) & ( peaks['mag'] < maglim[1] )
-    ra, dec, ids = peaks['ra'][ok], peaks['dec'][ok], peaks['id'][ok]
+        maglim = MAGLIM
+        ok = (peaks['mag'] > maglim[0]) & ( peaks['mag'] < maglim[1] )
+        ra, dec, ids = peaks['ra'][ok], peaks['dec'][ok], peaks['id'][ok]
 
-    print(f'Processing PSF...')
-    psf = PSF(image=filename, x=ra, y=dec, ids=ids, pixsize=101)
-    psf.center()
-    psf.measure()
-    psf.select(snr_lim=snr_lim, dshift_lim=3, mask_lim=0.99, showme=showme, nsig=30)
-    psf.stack(sigma=sigma)
-    psf.select(snr_lim=snr_lim, dshift_lim=3, mask_lim=0.4, showme=True, nsig=30)
-    psf.save(outname.replace('.fits',''))
+        print(f'Processing PSF...')
+        psf = PSF(image=filename, x=ra, y=dec, ids=ids, pixsize=101)
+        psf.center()
+        psf.measure()
+        psf.select(snr_lim=snr_lim, dshift_lim=3, mask_lim=0.99, showme=showme, nsig=30)
+        print(f'AA Number of OK STAMPS: {np.sum(psf.ok)}')
+        psf.stack(sigma=sigma)
+        psf.select(snr_lim=snr_lim, dshift_lim=3, mask_lim=0.4, showme=True, nsig=30)
+        psf.save(outname.replace('.fits',''))
 
-    psfmodel = renorm_psf(psf.psf_average, filt=pfilt)
-    fits.writeto('_'.join([outname.replace('.fits',''), 'psf_norm.fits']), np.array(psfmodel),overwrite=True)
+        psfmodel = renorm_psf(psf.psf_average, filt=pfilt)
+        fits.writeto('_'.join([outname.replace('.fits',''), 'psf_norm.fits']), np.array(psfmodel),overwrite=True)
 
-    imshow(psf.data[psf.ok],nsig=50,title=psf.cat['id'][psf.ok])
-    plt.savefig(outname.replace('.fits','_stamps_used.pdf').replace(outdir,plotdir),dpi=300)
-    show_cogs([psf.psf_average],title=pfilt, label=['oPSF'],outname=plotdir+pfilt)
-    plots=glob.glob(outdir+'*.pdf')
-    plots+=glob.glob(outdir+'*_cat.fits')
-    for plot in plots:
-        os.rename(plot,plot.replace(outdir,plotdir))
+        imshow(psf.data[psf.ok],nsig=50,title=psf.cat['id'][psf.ok])
+        print(f'PRECOG NUMBER OF OK STAMPS: {np.sum(psf.ok)}')
+        plt.savefig(outname.replace('.fits','_stamps_used.pdf').replace(outdir,plotdir),dpi=300)
+        show_cogs([psf.psf_average],title=pfilt, label=['oPSF'],outname=plotdir+pfilt)
+        plots=glob.glob(outdir+'*.pdf')
+        plots+=glob.glob(outdir+'*_cat.fits')
+        for plot in plots:
+            os.rename(plot,plot.replace(outdir,plotdir))
 
-    filt_psf = np.array(psf.psf_average)
-    if pfilt == MATCH_BAND:
-        target_psf = filt_psf
+        filt_psf = np.array(psf.psf_average)
+        if pfilt == MATCH_BAND:
+            target_psf = filt_psf
     
-    psfname = glob.glob(DIR_PSFS+'*'+pfilt.lower()+'*'+'psf.fits')[0]
+    psfname = find_one(psf_pattern(pfilt))
     outname = DIR_KERNELS+os.path.basename(psfname).replace('psf','kernel')
 
     filt_psf = fits.getdata(psfname)
@@ -132,7 +147,7 @@ nfilt = len(use_filters[1:])
 plt.figure(figsize=(30,nfilt*4))
 npanel = 7
 
-target_psf = fits.getdata(glob.glob(DIR_PSFS+'*'+MATCH_BAND.lower()+'*'+'psf.fits')[0])
+target_psf = fits.getdata(find_one(psf_pattern(MATCH_BAND)))
 target_psf /= target_psf.sum()
 
 print(f'Plotting kernel checkfile...')
@@ -141,7 +156,7 @@ for i, pfilt in enumerate(use_filters[1:]):
 
     print(DIR_PSFS)
     print(pfilt.lower())
-    psfname = glob.glob(DIR_PSFS+'*'+pfilt.lower()+'*'+'psf.fits')[0]
+    psfname = find_one(psf_pattern(pfilt))
     outname = DIR_KERNELS+os.path.basename(psfname).replace('psf','kernel')
 
     filt_psf = fits.getdata(psfname)
@@ -149,7 +164,7 @@ for i, pfilt in enumerate(use_filters[1:]):
 
     kernel = fits.getdata(outname.lower())
 
-    simple = simple_norm(kernel,stretch='linear',power=1, min_cut=-5e-4, max_cut=5e-4)
+    simple = simple_norm(kernel,stretch='linear',power=1, vmin=-5e-4, vmax=5e-4)
 
     plt.subplot(nfilt,npanel,1+i*npanel)
     plt.title('psf '+pfilt)

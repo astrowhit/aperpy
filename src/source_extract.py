@@ -8,7 +8,7 @@ import sep
 import os, sys, glob
 from astropy.convolution import Gaussian2DKernel, Tophat2DKernel
 from regions import EllipseSkyRegion, Regions, CircleSkyRegion
-from webb_tools import empty_apertures, compute_isofluxes, find_friends
+from webb_tools import empty_apertures, compute_isofluxes, find_friends, to_native_byteorder
 
 import sys
 PATH_CONFIG = sys.argv[1]
@@ -21,6 +21,13 @@ from config import TARGET_ZP, PHOT_APER, PHOT_AUTOPARAMS, PHOT_FLUXRADIUS, DETEC
 # MAIN PARAMETERS
 DET_NICKNAME = sys.argv[2]
 KERNEL = sys.argv[3]
+
+def find_one(pattern):
+    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu)
+    hits = glob.glob(pattern)
+    if len(hits) != 1:
+        sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
+    return hits[0]
 
 DET_TYPE = 'noise-equal'
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
@@ -44,15 +51,15 @@ def conv_flux(in_zpt, out_zpt=TARGET_ZP):
 
 # READ IN IMAGES
 print('READING DETECTION IMAGES...')
-detsci = fits.getdata(PATH_DETSCI).byteswap().newbyteorder()
+detsci = to_native_byteorder(fits.getdata(PATH_DETSCI))
 print(PATH_DETSCI)
 if PATH_DETWHT != 'None':
-    detwht = fits.getdata(PATH_DETWHT).byteswap().newbyteorder()
+    detwht = to_native_byteorder(fits.getdata(PATH_DETWHT))
     print(PATH_DETWHT)
 else:
     detwht = np.ones_like(detsci)
 if PATH_DETMASK != 'None':
-    detmask =  fits.getdata(PATH_DETMASK).byteswap().newbyteorder().astype(float)
+    detmask =  to_native_byteorder(fits.getdata(PATH_DETMASK)).astype(float)
     print(PATH_DETMASK)
 else:
     detmask = np.zeros_like(detsci)
@@ -141,7 +148,6 @@ for coord, obj in zip(detcoords, catalog):
     angle = np.rad2deg(obj['theta']) * u.deg
     objid = str(obj['ID'])
     regs.append(EllipseSkyRegion(coord, width, height, angle, meta={'label':objid}))
-regs = np.array(regs)
 bigreg = Regions(regs)
 bigreg.write(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_OBJECTS.reg'), overwrite=True, format='ds9')
 
@@ -183,13 +189,13 @@ if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
             ext=f'_{KERNEL}-matched'
             dir_weight = DIR_OUTPUT
             print(DIR_OUTPUT)
-            PHOTSCI_NAME = f'*{PHOT_NICKNAME}*_sci{SKYEXT}{ext}.fits'
-            PHOTWHT_NAME = f'*{PHOT_NICKNAME}*_wht{ext}.fits'
+            PHOTSCI_NAME = f'*_{PHOT_NICKNAME}_*sci{SKYEXT}{ext}.fits'
+            PHOTWHT_NAME = f'*_{PHOT_NICKNAME}_*wht{ext}.fits'
             if IS_COMPRESSED:
                 PHOTSCI_NAME += '.gz'
                 PHOTWHT_NAME += '.gz'
-            science_fnames[PHOT_NICKNAME] = glob.glob(os.path.join(DIR_OUTPUT, PHOTSCI_NAME))[0]
-            weight_fnames[PHOT_NICKNAME] = glob.glob(os.path.join(DIR_OUTPUT, PHOTWHT_NAME))[0]
+            science_fnames[PHOT_NICKNAME] = find_one(os.path.join(DIR_OUTPUT, PHOTSCI_NAME))
+            weight_fnames[PHOT_NICKNAME] = find_one(os.path.join(DIR_OUTPUT, PHOTWHT_NAME))
 
         print(science_fnames)
 
@@ -231,15 +237,15 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
                 ext=f'_{use_kernel}-matched'
                 dir_weight = DIR_OUTPUT
             print(DIR_OUTPUT)
-            PHOTSCI_NAME = f'*{PHOT_NICKNAME}*_sci{skyext}{ext}.fits'
-            PHOTWHT_NAME = f'*{PHOT_NICKNAME}*_wht{ext}.fits'
+            PHOTSCI_NAME = f'*_{PHOT_NICKNAME}_*sci{skyext}{ext}.fits'
+            PHOTWHT_NAME = f'*_{PHOT_NICKNAME}_*wht{ext}.fits'
             if IS_COMPRESSED:
                 PHOTSCI_NAME += '.gz'
                 PHOTWHT_NAME += '.gz'
             print(PHOTSCI_NAME)
-            PATH_PHOTSCI = glob.glob(os.path.join(DIR_OUTPUT, PHOTSCI_NAME))[0]
+            PATH_PHOTSCI = find_one(os.path.join(DIR_OUTPUT, PHOTSCI_NAME))
             PATH_PHOTHEAD = PATH_PHOTSCI
-            PATH_PHOTWHT = glob.glob(os.path.join(dir_weight, PHOTWHT_NAME))[0]
+            PATH_PHOTWHT = find_one(os.path.join(dir_weight, PHOTWHT_NAME))
             PATH_PHOTMASK = 'None'
 
             PHOT_ZPT = PHOT_ZP[PHOT_NICKNAME.lower()] #calc_zpt(PHOT_NICKNAME)
@@ -248,13 +254,13 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
             # 2 FORCED PHOTOMETRY + measurements
             # READ IN IMAGES
             print('READING PHOTOMETRY IMAGES...')
-            photsci = fits.getdata(PATH_PHOTSCI).byteswap().newbyteorder()
+            photsci = to_native_byteorder(fits.getdata(PATH_PHOTSCI))
             print(PATH_PHOTSCI)
-            photwht = fits.getdata(PATH_PHOTWHT).byteswap().newbyteorder()
+            photwht = to_native_byteorder(fits.getdata(PATH_PHOTWHT))
             photmask = np.where((photwht<=0.)|~np.isfinite(photwht), 1., 0.)
             print(PATH_PHOTWHT)
             if PATH_PHOTMASK != 'None':
-                photmask_user = fits.getdata(PATH_PHOTMASK).byteswap().newbyteorder().astype(float)
+                photmask_user = to_native_byteorder(fits.getdata(PATH_PHOTMASK)).astype(float)
                 print(PATH_PHOTMASK)
                 photmask[photmask_user] = 1.
 
@@ -270,8 +276,8 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
         # We actually run AUTO fluxes on each band
         # So just do again for each band and take their coverage -- uber consistent this way.)
         elif PHOT_NICKNAME == KRON_MATCH_BAND:
-                photsci = fits.getdata(PATH_KRONSCI).byteswap().newbyteorder()
-                photerr = fits.getdata(PATH_KRONERR).byteswap().newbyteorder()
+                photsci = to_native_byteorder(fits.getdata(PATH_KRONSCI))
+                photerr = to_native_byteorder(fits.getdata(PATH_KRONERR))
                 photwht = np.where(photerr<=0., 0, 1/(photerr**2))
                 phothead = fits.getheader(PATH_KRONSCI, 0)
                 photwcs = WCS(phothead)
