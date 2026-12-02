@@ -102,6 +102,7 @@ def measure_curve_of_growth(image, position=None, radii=None, rnorm='auto', nrad
     # Calculate the centroid of the source in the image
     if type(position) is type(None):
 #        x0, y0 = centroid_2dg(image)
+         image[np.isnan(image)] = 1e-31
          position = centroid_com(image)
 
     if rnorm == 'auto': rnorm = image.shape[1]/2.0
@@ -296,9 +297,20 @@ def get_filename(imagedir, filt, skyext=''):
     return filename, starname
 
 
-def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,2.,4.,7.5], range=[0,4], mag_lim = 24.0,
+def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.,2.,4.,7.5], range=[0,4], mag_lim = 24.0,
                threshold_min = -0.5, threshold_mode=[-0.2,0.2], shift_lim=2, zp=28.9, instars=None, showme=True, label='',
                outdir='./', plotdir='./'):
+    
+
+    # range = [0, 2]
+    # radii = [0.5,1.,2.,4.,7.5]
+    # radii = [0.5, 0.5, 1., 3., 5.]
+    if 'wu_' in filename:
+        radii = [0.5, 1., 4., 8., 10.]
+        range = [0, 1.5]
+        # 0.2 - 0.8" radius --> 0.929 / 0.816 ~ 1.14
+        # 0.04"/pix, so 0.2" = 5 pix, 0.8" = 20 pix
+        mag_lim = 27.0
 
     img, hdr = fits.getdata(filename, header=True)
     wcs = WCS(hdr)
@@ -311,6 +323,14 @@ def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,
     # print(peaks)
     peaks.rename_column('x_peak','x')
     peaks.rename_column('y_peak','y')
+
+    # forcibly remove Katy Perry
+    kp_x, kp_y = 5242, 6457
+    bad_x = np.abs(peaks['x'] - kp_x) < 25
+    bad_y = np.abs(peaks['y'] - kp_y) < 25
+    bad = bad_x & bad_y
+    peaks = peaks[~bad]
+
     ra,dec = wcs.all_pix2world(peaks['x'], peaks['y'], 0)
     peaks['ra'] = ra
     peaks['dec'] = dec
@@ -351,9 +371,21 @@ def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,
                (np.abs(peaks['x0']) < shift_lim_root) & (np.abs(peaks['y0']) < shift_lim_root)
 
     # ratio apertures @@@ hardcoded
-    h = np.histogram(r[(r>1.2) & ok_mag], bins=np.arange(0, range[1], threshold_mode[1]/2.),range=range)
-    ih = np.argmax(h[0])
-    rmode = h[1][ih]
+    if 'f115wn' in filename: range = [0,2]
+    if 'f444w' in filename: range = [0,3]
+    if 'f160w' in filename: range = [2,4]
+    # if 'f090w' in filename: range = [1.3, 2]
+    # if 'f150wn' in filename: range = [0, 2]
+    # if 'f200wn' in filename: range = [0, 2]
+    # h = np.histogram(r[(r>range[0]) & (r<range[1]) & ok_mag], bins=np.arange(0, range[1], threshold_mode[1]/2.),range=range)
+    counts, bin_edges = np.histogram(
+        r[(r>range[0]) & (r<range[1]) & ok_mag],
+        bins=np.arange(0, range[1], threshold_mode[1]/2.),
+        range=range
+    )
+    ih = np.argmax(counts)
+    print(f'Histogram peak at {bin_edges[ih]}')
+    rmode = bin_edges[ih]
     ok_mode =  ((r/rmode-1) > threshold_mode[0]) & ((r/rmode-1) < threshold_mode[1])
     ok = ok_phot & ok_mode & ok_min & ok_shift & ok_mag
         
@@ -392,6 +424,8 @@ def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,
 
         plt.subplot(232)
         ratio_median = np.nanmedian(r[ok])
+        if np.isnan(ratio_median):
+            ratio_median = 1
         plt.scatter(mags,r,10)
         plt.scatter(mags[~ok_shift],r[~ok_shift],10,label='bad shift',c='C2')
         plt.scatter(mags[ok],r[ok],10,label='ok',c='C1')
@@ -403,8 +437,12 @@ def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,
         plt.title('aper(2) / aper(4) vs mag(aper(4))')
 
         plt.subplot(233)
-        _ = plt.hist(r,bins=range[1]*20,range=range)
-        _ = plt.hist(r[ok],bins=range[1]*20,range=range)
+        _ = plt.hist(r,bins=np.arange(0, 4, threshold_mode[1]/2.))
+        _ = plt.hist(r[ok],bins=np.arange(0, 4, threshold_mode[1]/2.))
+        _ = plt.step(bin_edges[:-1], counts, where="mid")
+
+        # _ = plt.hist(r[(r>range[0]) & (r<range[1]) & ok_mag], bins=np.arange(0, range[1], threshold_mode[1]/2.))
+        plt.xlim(0, ratio_median+1)
         plt.title('aper(2) / aper(4)')
 
         plt.subplot(234)
@@ -444,7 +482,7 @@ import cv2
 from astropy.wcs import WCS
 from astropy.nddata import Cutout2D
 from scipy.ndimage import shift
-from photutils import CircularAperture, aperture_photometry
+from photutils.aperture import CircularAperture, aperture_photometry
 from astropy.table import hstack
 import pickle
 from astropy.io import fits
@@ -595,13 +633,17 @@ class PSF():
 
     def stack(self,sigma=3,maxiters=2):
         iok = np.where(self.ok)[0]
+        print(f'NUMBER OF OK STAMPS: {len(iok)}')
 
         norm = self.cat['phot'][iok]
         data = self.data_orig[iok].copy()
         for i in np.arange(len(data)): data[i] = data[i]/norm[i]
 
+        print(f'NUMBER OF > 0 PIXELS IN PCUBE: {np.sum(data > 0)}')
         stack, lo, hi, clipped = sigma_clip_3d(data,sigma=sigma,axis=0,maxiters=maxiters)
         self.clipped = clipped
+
+        print(f'NUMBER OF > 0 PIXELS IN STACK: {np.sum(stack > 0)}')
        # self.clipped[~np.isfinite(self.clipped)] = 0
 
         # print('-',len(self.ok[self.ok]))

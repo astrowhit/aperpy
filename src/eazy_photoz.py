@@ -1,20 +1,23 @@
 import os, sys
+import multiprocessing
+if __name__ == '__main__':
+    multiprocessing.set_start_method('fork')
 import numpy as np
+import matplotlib
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 import eazy
+from eazy.photoz import PhotoZ
 print(eazy.__version__)
 
 # Symlink templates & filters from the eazy-code repository
-envpath = os.getenv('EAZYCODE')
-if envpath is None:
-    envpath = os.path.join(eazy.utils.path_to_eazy_data(), 'eazy-photoz')
-print('EAZYCODE = '+envpath)
+# envpath = os.getenv('EAZYCODE')
+# if envpath is None:
+#     envpath = os.path.join(eazy.utils.path_to_eazy_data(), 'eazy-photoz')
+# print('EAZYCODE = '+envpath)
 
-try:
-    eazy.symlink_eazy_inputs()
-except:
-    Warning('Could not add symlinks...might be OK.')
+eazy.fetch_eazy_photoz()
 
 # quiet numpy/astropy warnings
 import warnings
@@ -34,7 +37,7 @@ else:
     APERSIZE = 'SUPER'
 TEMPLATES = sys.argv[5]
 
-from config import DIR_CATALOGS, DET_TYPE, TRANSLATE_FNAME, TARGET_ZP, ITERATE_ZP, FILTERS, MATCH_BAND, PROJECT, VERSION
+from config import DIR_CATALOGS, DET_TYPE, TRANSLATE_FNAME, TARGET_ZP, ITERATE_ZP, FILTERS, MATCH_BAND, PROJECT, VERSION, ITERATE_ZP_LIKE_GABE
 
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
 
@@ -51,8 +54,10 @@ else:
     nickname = 'SUPER'
 
 is_zpiter = ''
-if ITERATE_ZP:
+if ITERATE_ZP | ITERATE_ZP_LIKE_GABE:
     is_zpiter = 'zpiter_'
+
+# is_zpiter = 'NO_HST_FILTERS'
 
 params['CATALOG_FILE'] = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_v{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_CATALOG.fits")
 params['MAIN_OUTPUT_FILE'] = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_v{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG.{TEMPLATES}.eazypy")
@@ -84,7 +89,7 @@ params['VERBOSITY'] = 1
 
 # from astropy.cosmology import WMAP9
 
-ez = eazy.photoz.PhotoZ(param_file=None,  #cosmology=WMAP9,
+ez = PhotoZ(param_file=None,  #cosmology=WMAP9,
                               translate_file=translate_file,
                               zeropoint_file=None, params=params,
                               load_prior=False, load_products=False)
@@ -109,6 +114,38 @@ if ITERATE_ZP:
                                 update_zeropoints=True, iter=iter, n_proc=8,
                                 save_templates=False, error_residuals=(iter > 0),
                                 NBIN=NBIN, get_spatial_offset=False)
+        
+if ITERATE_ZP_LIKE_GABE:
+    bright = (TARGET_ZP - 2.5*np.log10(ez.cat['f_f444w']) ) < 26
+    bright &= ez.cat['use_phot'] == 1
+    ref_filter = 377 #f444w
+    zp_iter = 0
+    ez.fit_catalog(n_proc=8, selection=bright)
+
+    while zp_iter < 3:
+        zp_iter += 1
+
+        _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=True, selection=bright, 
+                        update_templates=False)
+        ez.fit_at_zbest()
+        
+        #spatial zeropoints
+        if (zp_iter > 1):
+            ez.spatial_statistics(apply=True, close=False, cmap='cubehelix', nbin=(25, 25), 
+                                    catalog_mask=bright, save_results=False)
+            
+        import numpy as np
+        print('# ix filt f_number zp')
+        print(f'# iter {zp_iter}')
+        for i in np.argsort(ez.lc):
+            print(f"{i:2} {ez.flux_columns[i].split('_')[0]:12} {ez.f_numbers[i]:3} {ez.zp[i]:.3f}")
+        
+        _ = ez.fit_catalog(n_proc=8, selection=bright)
+
+        _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=False, selection=bright, 
+                        update_templates=False) 
+        
+        _.savefig(f"{ez.param['MAIN_OUTPUT_FILE']}.residuals.{zp_iter:03d}.png")
 
 
 # Turn off error corrections derived above
@@ -126,7 +163,8 @@ fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_v{VERSION}_{DET_N
 
 
 zout, hdu = ez.standard_output(rf_pad_width=0.5, rf_max_err=2, n_proc=2,
-                                 prior=False, beta_prior=False)
+                                 prior=False, beta_prior=False,
+                                 extra_rf_filters=[270, 274, 414, 415, 416])
 
 ez.fit_phoenix_stars()
 star_coln = ['star_chi2', 'star_min_ix', 'star_min_chi2', 'star_min_chinu']
@@ -171,7 +209,7 @@ ztest = diff / ez.efnu
 dmag = -2.5*np.log10(ez.fnu/ez.fmodel)
 
 for test, ylabel, fname in zip((rel_diff, ztest, dmag),
-                        ('Relative Flux $\\frac{\\rm{observed}-\\rm{model}}{\\rm{model}}$', '$f$-test $\\frac{\\rm{observed}-\\rm{model}}{\\rm{uncertainty}}$', '$\Delta$Mag observed - model (AB)'),
+                        (r'Relative Flux $\frac{\rm{observed}-\rm{model}}{\rm{model}}$', r'$f$-test $\frac{\rm{observed}-\rm{model}}{\rm{uncertainty}}$', r'$\Delta$Mag observed - model (AB)'),
                         ('reldiff_wav', 'ztest_wav', 'dmag_wav')
                         ):
 
@@ -181,7 +219,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
     if test is ztest:
         ax.set_ylim(-3, 3)
         hline = 1
-        ax.set_yticks((-2, 0, 2), ('$-2\sigma$', '$0\sigma$', '$2\sigma$'))
+        ax.set_yticks((-2, 0, 2), (r'$-2\sigma$', r'$0\sigma$', r'$2\sigma$'))
     else:
         ax.set_ylim(-0.35, 0.35)
         hline = 0.1
@@ -203,9 +241,9 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
 
         test_ls.append(test[sanity, i])
 
-    axt.boxplot(test_ls, vert=True, positions=ez.pivot*1e-4, widths=0.1, labels=FILTERS, flierprops={'marker':'.', 'markersize':2, 'alpha':0.1})
+    axt.boxplot(test_ls, vert=True, positions=ez.pivot*1e-4, widths=0.1, tick_labels=FILTERS, flierprops={'marker':'.', 'markersize':2, 'alpha':0.1})
     axt.set(xlim=(0.05, 5))
-    ax.set(xlim=(0.1, 5), xlabel='Observed Wavelength ($\mu$m)', ylabel=ylabel)
+    ax.set(xlim=(0.1, 5), xlabel=r'Observed Wavelength ($\mu$m)', ylabel=ylabel)
 
     fig.tight_layout()
     fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_v{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
@@ -218,7 +256,7 @@ ztest = diff / ez.efnu
 dmag = -2.5*np.log10(ez.fnu/ez.fmodel)
 
 for test, ylabel, fname in zip((rel_diff, ztest, dmag),
-                        ('Relative Flux $\\frac{\\rm{observed}-\\rm{model}}{\\rm{model}}$', '$f$-test $\\frac{\\rm{observed}-\\rm{model}}{\\rm{uncertainty}}$', '$\Delta$Mag observed - model (AB)'),
+                        (r'Relative Flux $\frac{\rm{observed}-\rm{model}}{\rm{model}}$', r'$f$-test $\frac{\rm{observed}-\rm{model}}{\rm{uncertainty}}$', r'$\Delta$Mag observed - model (AB)'),
                         ('reldiff_z', 'ztest_z', 'dmag_z')
                         ):
 
@@ -236,7 +274,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         if test is ztest:
             ax.set_ylim(-3, 3)
             hline = 1
-            ax.set_yticks((-2, 0, 2), ('$-2\sigma$', '$0\sigma$', '$+2\sigma$'))
+            ax.set_yticks((-2, 0, 2), (r'$-2\sigma$', r'$0\sigma$', r'$+2\sigma$'))
         else:
             ax.set_ylim(-0.35, 0.35)
             hline = 0.1
@@ -258,7 +296,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         ax.fill_between(bin_centers, bstd[0], bstd[1], color='royalblue', alpha=0.2)
 
         delta = np.nanmedian(test[sanity,i])
-        ax.text(0.65, 0.8, f'$\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
+        ax.text(0.65, 0.8, rf'$\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
 
     fig.tight_layout()
     fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_v{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
@@ -272,7 +310,7 @@ ztest = diff / ez.efnu
 dmag = -2.5*np.log10(ez.fnu/ez.fmodel)
 
 for test, ylabel, fname in zip((rel_diff, ztest, dmag),
-                        ('Relative Flux $\\frac{\\rm{observed}-\\rm{model}}{\\rm{model}}$', '$f$-test $\\frac{\\rm{observed}-\\rm{model}}{\\rm{uncertainty}}$', '$\Delta$Mag observed - model (AB)'),
+                        (r'Relative Flux $\frac{\rm{observed}-\rm{model}}{\rm{model}}$', r'$f$-test $\frac{\rm{observed}-\rm{model}}{\rm{uncertainty}}$', r'$\Delta$Mag observed - model (AB)'),
                         ('reldiff_mag', 'ztest_mag', 'dmag_mag')
                         ):
 
@@ -290,7 +328,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         if test is ztest:
             ax.set_ylim(-3, 3)
             hline = 1
-            ax.set_yticks((-2, 0, 2), ('$-2\sigma$', '$0\sigma$', '$+2\sigma$'))
+            ax.set_yticks((-2, 0, 2), (r'$-2\sigma$', r'$0\sigma$', r'$+2\sigma$'))
         else:
             ax.set_ylim(-0.35, 0.35)
             hline = 0.1
@@ -318,7 +356,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         ax.fill_between(bin_centers, bstd[0], bstd[1], color='royalblue', alpha=0.2)
 
         delta = np.nanmedian(test[sanity,i])
-        ax.text(0.65, 0.8, f'$\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
+        ax.text(0.65, 0.8, rf'$\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
 
     fig.tight_layout()
     fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_v{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
@@ -335,12 +373,12 @@ sanity = ez.cat['use_phot'] == 1
 # z vs. M
 axes[0].scatter(zout['z_phot'][sanity], np.log10(zout['mass'][sanity]), s=3, c='grey', alpha=0.3)
 axes[0].scatter(zout['z_phot'][qg & sanity], np.log10(zout['mass'][qg & sanity]), s=3, c='orange')
-axes[0].set(xlabel='$z_{\\rm phot}$', ylabel='Log$_{10}\,\mathcal{M}\,(\mathcal{M}_\odot)$')
+axes[0].set(xlabel=r'$z_{\rm phot}$', ylabel=r'Log$_{10}\,\mathcal{M}\,(\mathcal{M}_\odot)$')
 
 # M vs. SFR
 axes[1].scatter(np.log10(zout['mass'][sanity]), np.log10(zout['sfr']/zout['mass'])[sanity], s=3, c='grey', alpha=0.3)
 axes[1].scatter(np.log10(zout['mass'][qg & sanity]), np.log10(zout['sfr'][qg & sanity]/zout['mass'][qg & sanity]), s=3, c='orange')
-axes[1].set(xlabel='Log$_{10}\,\mathcal{M}\,(\mathcal{M}_\odot)$', ylabel='Log$_{10}\,{\\rm sSFR}}\,(\mathcal{M}_\odot\,{\\rm yr}^{-1})$')
+axes[1].set(xlabel=r'Log$_{10}\,\mathcal{M}\,(\mathcal{M}_\odot)$', ylabel=r'Log$_{10}\,{\rm sSFR}\,(\mathcal{M}_\odot\,{\rm yr}^{-1})$')
 
 # UVJ
 axes[2].scatter(zout['v_j'][sanity], zout['u_v'][sanity], s=3, c='grey', alpha=0.3)
