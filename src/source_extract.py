@@ -294,7 +294,8 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
             catalog[f'FLUX_ISO'] = isofluxes * conv_flux(PHOT_ZPT)
 
         # Hack the x,y coords
-        xphot,yphot = photwcs.wcs_world2pix(catalog['RA'], catalog['DEC'],1)
+        # origin=0: sep counts pixels from 0, like the detection x,y that RA,DEC were made from
+        xphot,yphot = photwcs.wcs_world2pix(catalog['RA'], catalog['DEC'],0)
 
         # APERTURE PHOTOMETRY -- NOTE: we do NOT apply ANY masking here. Color apertures are small enough.
         sep_fluxes = {}
