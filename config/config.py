@@ -54,7 +54,7 @@ IS_COMPRESSED = True # outputs files as .gz
 PATH_SW_ENERGY = '/path/to/config/Encircled_Energy_SW_ETCv2.txt'
 PATH_LW_ENERGY = '/path/to/config/Encircled_Energy_LW_ETCv2.txt'
 PATH_NIRISS_ENERGY = '/path/to/config/NIRISS_EEdata.txt'
-USE_NIRISS = True # you can only use NIRISS or NIRCam bands at a time, for now!
+USE_NIRISS = False # use the NIRISS encircled-energy table instead of NIRCam; you can only use NIRISS or NIRCam bands at a time, for now!
 
 SKYEXT = ''
 WHT_REPLACE = ('sci', 'wht') # easy as it comes.
@@ -137,6 +137,7 @@ FLUX_UNIT = '10*nJy'
 ### PHOTOZ
 TRANSLATE_FNAME = 'abell2744_uncover.translate'
 ITERATE_ZP = False
+ITERATE_ZP_LIKE_GABE = False # bright-source bspline residual iteration in eazy_photoz.py (reference filter and f_f444w column are set there)
 TEMPLATE_SETS = ('fsps_full', 'sfhz') #, 'sfhz_blue')
 
 ### AREA CALCULATIONS

@@ -149,7 +149,7 @@ def empty_apertures(img, wht, segmap, N=1E6, aper=[0.35, 0.7, 2.0], pixscl=PIXEL
     size = np.shape(img)
     try:
         segsize = np.shape(segmap)
-        assert(size == segsize, f'Image size ({size}) != seg size ({segsize})!')
+        assert size == segsize, f'Image size ({size}) != seg size ({segsize})!'
     except:
         return {}
 

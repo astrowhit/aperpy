@@ -4,7 +4,10 @@ from astropy.io import fits
 import numpy as np
 import os, sys
 from astropy.nddata import block_reduce
-from photutils.psf_matching import create_matching_kernel, SplitCosineBellWindow
+try:
+    from photutils.psf_matching import create_matching_kernel, SplitCosineBellWindow
+except ImportError:  # photutils < 2.4 keeps these under photutils.psf.matching
+    from photutils.psf.matching import create_matching_kernel, SplitCosineBellWindow
 from scipy.ndimage import zoom
 from astropy.visualization import simple_norm
 from photutils.centroids import centroid_2dg
@@ -122,7 +125,7 @@ for pfilt in use_filters:
         continue
     
     print(f'Building {pfilt}-->{MATCH_BAND} kernel...')
-    assert(filt_psf.shape == target_psf.shape, f'Shape of filter psf ({filt_psf.shape}) must match target psf ({target_psf.shape})')
+    assert filt_psf.shape == target_psf.shape, f'Shape of filter psf ({filt_psf.shape}) must match target psf ({target_psf.shape})'
     if method == 'pypher':
         fits.writeto(DIR_KERNELS+'psf_a.fits',filt_psf,header=hdr,overwrite=True)
         fits.writeto(DIR_KERNELS+'psf_b.fits',target_psf,header=hdr,overwrite=True)
