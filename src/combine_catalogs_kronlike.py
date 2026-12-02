@@ -339,17 +339,32 @@ if APPLY_MWDUST is not None:
         filter_pwav[filter] = np.nan # ensures the order
         for i, tryfilt in enumerate(filter_table['filterID']):
             
-            if filter == 'f160m':
-                print(filter, tryfilt)
+            # if filter == 'f160m':
+            #     print(filter, tryfilt)
+            if filter == 'f158m':
+                # it's only in NIRISS, so only look there
+                if 'NIRISS' in tryfilt:
+                    if tryfilt.endswith(filter.upper()):
+                        filter_pwav[filter] = filter_table[i]['WavelengthPivot']
+                        print(f'{filter} :: {filter_pwav[filter]} A via {tryfilt}')
+                        break
             if filter == 'f410m':
                 if 'NIRCam' in tryfilt:
                     if tryfilt.endswith(filter.upper()):
                         filter_pwav[filter] = filter_table[i]['WavelengthPivot']
+                        print(f'{filter} :: {filter_pwav[filter]} A via {tryfilt}')
+                        break
             if filter != 'f410m':
                 if 'ACS' in tryfilt or 'WFC3' in tryfilt or 'NIRCam' in tryfilt: # ADD OTHERS HERE
-                    if tryfilt.endswith(filter.upper()):
+                    tfilter = filter
+                    if 'wu' in filter: 
+                        tfilter = filter.replace('wu','w') # I hope...
+                    if tryfilt.endswith(tfilter.upper()):
                         filter_pwav[filter] = filter_table[i]['WavelengthPivot'] # angstrom
+                        print(f'{filter} :: {filter_pwav[filter]} A via {tryfilt}')
+                        break
                         # print(filter, filter_table[i]['filterID'], filter_pwav[filter])
+        
 
     atten_mag = extinction.fm07(np.array(list(filter_pwav.values())), Av) # atten_mag in magnitudes from Fitzpatrick + Massa 2007
     atten_factor = 10** (-0.4 * atten_mag) # corresponds in order to FILTERS
@@ -420,7 +435,11 @@ if AUTOSTAR_USE:
     for filt in AUTOSTAR_BANDS:
         print(filt)
         if filt == 'f160w': continue
-        startab = Table.read(glob.glob(os.path.join(DIR_PSFS, f'../diagnostics/*{filt}*_star_cat.fits'))[0])
+        # exact band token ('f606w' must not match 'f606wu' / 'f336wuOG' catalogs); require a unique match
+        hits = glob.glob(os.path.join(DIR_PSFS, f'../diagnostics/*_{filt}_*star_cat.fits'))
+        if len(hits) != 1:
+            sys.exit(f'ERROR :: expected exactly one PSF star catalog for {filt}, found {len(hits)}: {hits}')
+        startab = Table.read(hits[0])
         mCATALOG_autostar, mtab_autostar = crossmatch(maincat, startab, [AUTOSTAR_XMATCH_RADIUS], plot=True)
         SEL_AUTOSTAR_FILTER = np.isin(maincat['ID'], mCATALOG_autostar['ID'])
         if filt == AUTOSTAR_BANDS[0]:
@@ -775,6 +794,9 @@ for apersize in PHOT_APER:
             newcol = cols[coln]
             print(f'   {subcat[coln].name} --> {newcol}')
             subcat[coln].name = newcol
+            # stats on subcat[coln]
+            if 'f_' in newcol:
+                print(f'      {np.nansum(np.isfinite(subcat[newcol]))} fluxes measured ({np.nansum(subcat[newcol]>0)} > 0)')
 
         if XCAT_FILENAME is not None:
             # Crossmatch to DR1 and make a new column (ID + radius)

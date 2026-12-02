@@ -14,13 +14,17 @@ import sys
 
 PIXEL_SCALE=-99
 
+def to_native_byteorder(arr):
+    swapped = arr.byteswap()
+    return swapped.view(swapped.dtype.newbyteorder())
+
 def compute_background(raw_img, mask, BACKTYPE, BACKPARAMS, DIR_OUTPUT=None, NICKNAME=None, HEADER=None):
     if BACKTYPE == 'VAR':
-        bkg = sep.Background(raw_img.byteswap().newbyteorder(), mask=mask, **BACKPARAMS)
+        bkg = sep.Background(to_native_byteorder(raw_img), mask=mask, **BACKPARAMS)
         back = bkg.back()
         print(f'    Removing background with variable background')
     if BACKTYPE == 'GLOBAL':
-        bkg = sep.Background(raw_img.byteswap().newbyteorder(), mask=mask, **BACKPARAMS)
+        bkg = sep.Background(to_native_byteorder(raw_img), mask=mask, **BACKPARAMS)
         back = bkg.globalback
         print(f'    Removing background with global background')
     elif BACKTYPE == 'MED':
@@ -359,34 +363,38 @@ def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=No
 
     if fix_extrapolation:
         sys.path.append('/Volumes/2TB_Weaver/Projects/Current/UNCOVER/scripts/')
-        from config import SW_FILTERS, LW_FILTERS, PATH_SW_ENERGY, PATH_LW_ENERGY, PIXEL_SCALE
+        from config import SW_FILTERS, LW_FILTERS, PATH_SW_ENERGY, PATH_LW_ENERGY, PIXEL_SCALE, USE_NIRISS, PATH_NIRISS_ENERGY
         if pixel_scale is None: pixel_scale = PIXEL_SCALE
         from astropy.io import ascii
         # Check if filter is valid and get correction term
-        if filt in SW_FILTERS:
+        if USE_NIRISS:
+            encircled = ascii.read(PATH_NIRISS_ENERGY)
+            large_rad = encircled['Radius_pix'] * 0.066 # cause they're shipped in pixels
+            large_ee =  encircled[f'EE_{filt}']
+        elif filt in SW_FILTERS:
             encircled = ascii.read(PATH_SW_ENERGY)
+            large_rad = encircled['aper_radius']
+            large_ee =  encircled[filt]
         elif filt in LW_FILTERS:
             encircled = ascii.read(PATH_LW_ENERGY)
+            large_rad = encircled['aper_radius']
+            large_ee =  encircled[filt]
         else:
-            print(f'{filt} is NOT a valid NIRCam filter!')
+            print(f'{filt} is NOT a valid filter!')
             return
-
-        # max_rad = radius[-1]
-        large_rad = encircled['aper_radius']
-        large_ee =  encircled[filt]
 
         ok = radii<norm_rad
         radii = radii[ok]
         cog = cog[ok]
         cog *= large_ee[np.argmin(np.abs(large_rad-norm_rad))] / cog[-1]
         radii = np.array(list(radii)+list(large_rad[large_rad>norm_rad]))
-        cog_norm = np.array(list(cog)+list(large_ee[large_rad>norm_rad]))
+        cog = np.array(list(cog)+list(large_ee[large_rad>norm_rad]))
 
     import scipy.interpolate
-    modcog_norm = scipy.interpolate.interp1d(radii, cog_norm, fill_value = 'extrapolate')
+    modcog_norm = scipy.interpolate.interp1d(radii, cog, fill_value = 'extrapolate')
 
     if nearrad is None:
-        return radii, cog_norm, modcog_norm
+        return radii, cog, modcog_norm
 
     else:
         output = modcog_norm(nearrad)
@@ -431,7 +439,7 @@ def get_webbpsf(filt, field='uncover', angle=None, fov=4, og_fov=10, pixscl=None
     import os
     from astropy.io import ascii
 
-    from config import SW_FILTERS, LW_FILTERS, PATH_SW_ENERGY, PATH_LW_ENERGY
+    from config import SW_FILTERS, LW_FILTERS, PATH_SW_ENERGY, PATH_LW_ENERGY, PATH_NIRISS_ENERGY
 
     print(f'{filt} at {fov}" FOV')
 
@@ -542,14 +550,15 @@ def make_cutout(ra, dec, size, nickname, filters, dir_images, precomp=None, row=
 
     if plot:
         if len(filters) > 7:
-            fig, axes = plt.subplots(ncols=8, nrows=2, figsize=(3*10, 3*3))
+            fig, axes = plt.subplots(ncols=10, nrows=2, figsize=(3*10, 3*3))
         else:
             fig, axes = plt.subplots(ncols=len(filters), figsize=(3*len(filters), 3))
 
     for filt, ax in zip(filters, axes.flatten()):
+        print(filt)
 
         if precomp is None:
-            fn = glob.glob(os.path.join(dir_images, f'*{filt}*_sci*.fits.gz'))[0]
+            fn = glob.glob(os.path.join(dir_images, f'*{filt}*_skysubvar.fits.gz'))[0]
             if not os.path.exists(fn):
                 print(f'WARNING -- image for {filt} does not exist at {fn}. Skipping!')
                 continue
@@ -620,8 +629,8 @@ def make_cutout(ra, dec, size, nickname, filters, dir_images, precomp=None, row=
             elif np.isnan(scale):
                 scale = 1
             ax.imshow(img, cmap='RdGy', norm=SymLogNorm(3*rms, 1, -scale, scale))
-            print(flux, fluxerr, snr)
-            ax.text(0.05, 1.05, f'{filt}\n{flux:2.2f}+/-{fluxerr:2.2f} 10*nJy (S/N:{snr:2.2f})', transform=ax.transAxes)
+            # print(flux, fluxerr, snr)
+            ax.text(0.05, 1.05, f'{filt}\n{flux:2.2f}+/-{fluxerr:2.2f}\n10*nJy (S/N:{snr:2.2f})', transform=ax.transAxes)
             ax.axes.xaxis.set_visible(False)
             ax.axes.yaxis.set_visible(False)
 
