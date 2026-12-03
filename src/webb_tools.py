@@ -9,22 +9,22 @@ from astropy.io import fits
 import astropy.units as u
 from astropy.coordinates import SkyCoord
 import matplotlib.pyplot as plt
+from collections import Counter
+from tqdm import tqdm
 
 import sys
 
 PIXEL_SCALE=-99
 
-def to_native_byteorder(arr):
-    swapped = arr.byteswap()
-    return swapped.view(swapped.dtype.newbyteorder())
-
 def compute_background(raw_img, mask, BACKTYPE, BACKPARAMS, DIR_OUTPUT=None, NICKNAME=None, HEADER=None):
     if BACKTYPE == 'VAR':
-        bkg = sep.Background(to_native_byteorder(raw_img), mask=mask, **BACKPARAMS)
+        raw_img = raw_img.astype(raw_img.dtype.newbyteorder('='))
+        bkg = sep.Background(raw_img, mask=mask, **BACKPARAMS)
         back = bkg.back()
         print(f'    Removing background with variable background')
     if BACKTYPE == 'GLOBAL':
-        bkg = sep.Background(to_native_byteorder(raw_img), mask=mask, **BACKPARAMS)
+        raw_img = raw_img.astype(raw_img.dtype.newbyteorder('='))
+        bkg = sep.Background(raw_img, mask=mask, **BACKPARAMS)
         back = bkg.globalback
         print(f'    Removing background with global background')
     elif BACKTYPE == 'MED':
@@ -77,7 +77,7 @@ def fit_apercurve(stats, plotname=None, pixelscale=PIXEL_SCALE, stat_type=['ksnm
     p, pcov, s = {}, {}, {}
     for i, st in enumerate(stat_type):
         def func(N, a, b):
-            s = py[0, i]
+            s = py1[0, i]
             return s * a * N**b
         s[st] = py1[0, i]
         p[st], pcov[st] = curve_fit(func, N, py[:,i], p0=init)
@@ -89,7 +89,7 @@ def fit_apercurve(stats, plotname=None, pixelscale=PIXEL_SCALE, stat_type=['ksnm
         fig, ax = plt.subplots(figsize=(5, 5))
         for i, st in enumerate(stat_type):
             def func(N, a, b):
-                s = py[0, i]
+                s = py1[0, i]
                 return s * a * N**b
             ax.scatter(psizes, py[:,i])
 
@@ -105,7 +105,7 @@ def fit_apercurve(stats, plotname=None, pixelscale=PIXEL_SCALE, stat_type=['ksnm
 
         ax.legend(fontsize=15)
         ax.set(xlim=(0, 1.1*px[-1]))
-        ax.set(xlabel='Aperture Diam (\")', ylabel='$\sigma_{\\rm NMAD}$')
+        ax.set(xlabel='Aperture Diam (")', ylabel=r'$\sigma_{\rm NMAD}$')
         fig.tight_layout()
         fig.savefig(plotname)
 
@@ -240,7 +240,7 @@ def empty_apertures(img, wht, segmap, N=1E6, aper=[0.35, 0.7, 2.0], pixscl=PIXEL
         colors = plt.get_cmap('rainbow', len(aper))
 
         fig2, axes2 = plt.subplots(ncols=2, figsize=(10,5))
-        axes2[0].set(xlabel='aperture diameter (arcsec)', ylabel='Depth (AB; $\sigma_{\\rm NMAD}$)')
+        axes2[0].set(xlabel='aperture diameter (arcsec)', ylabel=r'Depth (AB; $\sigma_{\rm NMAD}$)')
         axes2[1].set(xlabel='aperture diameter (arcsec)', ylabel='Sky (Flux; median)')
 
         fig3, ax3 = plt.subplots()
@@ -355,46 +355,76 @@ def measure_cog(sci_cutout, pos):
 
     return radii, cog
 
+
 # Compute COG for PSF
-def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=None, norm_rad=1.0):
+def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=None, norm_rad=1.0, dir_config=None):
     pos = np.shape(psfmodel)[0]/2.,  np.shape(psfmodel)[1]/2.
     radii, cog = measure_cog(psfmodel, pos)
     radii *= pixel_scale
 
     if fix_extrapolation:
-        sys.path.append('/Volumes/2TB_Weaver/Projects/Current/UNCOVER/scripts/')
-        from config import SW_FILTERS, LW_FILTERS, PATH_SW_ENERGY, PATH_LW_ENERGY, PIXEL_SCALE, USE_NIRISS, PATH_NIRISS_ENERGY
-        if pixel_scale is None: pixel_scale = PIXEL_SCALE
+        if dir_config is not None:
+            sys.path.append(dir_config)
+            from config import SW_FILTERS, LW_FILTERS, HST_FILTERS,\
+                PATH_SW_ENERGY, PATH_LW_ENERGY, PATH_HST_ENERGY, PIXEL_SCALE
+            if pixel_scale is None: pixel_scale = PIXEL_SCALE
+            try:
+                from config import USE_NIRISS, PATH_NIRISS_ENERGY
+            except ImportError:  # older configs predate NIRISS support
+                USE_NIRISS, PATH_NIRISS_ENERGY = False, None
+        else:
+            USE_NIRISS, PATH_NIRISS_ENERGY = False, None
+            # Default FILTERS if dir_config in psf_cog is None
+            FILTERS_UVIS = ['F336WU']
+            FILTERS_ACS = ['F435W','F475W','F606W','F814W','F850LP']
+            FILTERS_WFC = ['F098M','F105W','F110W','F125W','F140W','F160W']
+            HST_FILTERS = FILTERS_UVIS + FILTERS_ACS + FILTERS_WFC
+
+            SW_FILTERS = ['F070W','F090W','F115W','F140M','F150W','F162M','F182M','F200W','F210M']
+            LW_FILTERS = ['F250M','F277W','F300M','F335M','F356W','F360M','F410M','F430M',
+                        'F444W','F460M','F480M']
+
+            script_path = os.path.dirname(os.path.abspath(__file__))
+            data_path = os.path.normpath(os.path.join(script_path, '../config/'))
+            PATH_SW_ENERGY = os.path.join(data_path, 'Encircled_Energy_SW_ETCv2.txt')
+            PATH_LW_ENERGY = os.path.join(data_path, 'Encircled_Energy_LW_ETCv2.txt')
+            PATH_HST_ENERGY = os.path.join(data_path,'Encircled_Energy_HST_ETCv2.txt' )
+
         from astropy.io import ascii
         # Check if filter is valid and get correction term
         if USE_NIRISS:
             encircled = ascii.read(PATH_NIRISS_ENERGY)
-            large_rad = encircled['Radius_pix'] * 0.066 # cause they're shipped in pixels
+            large_rad = encircled['Radius_pix'] * 0.066 # arcsec; the NIRISS table is shipped in NIRISS pixels
             large_ee =  encircled[f'EE_{filt}']
-        elif filt in SW_FILTERS:
-            encircled = ascii.read(PATH_SW_ENERGY)
-            large_rad = encircled['aper_radius']
-            large_ee =  encircled[filt]
-        elif filt in LW_FILTERS:
-            encircled = ascii.read(PATH_LW_ENERGY)
-            large_rad = encircled['aper_radius']
-            large_ee =  encircled[filt]
         else:
-            print(f'{filt} is NOT a valid filter!')
-            return
+            if filt in SW_FILTERS:
+                encircled = ascii.read(PATH_SW_ENERGY)
+            elif filt in LW_FILTERS:
+                encircled = ascii.read(PATH_LW_ENERGY)
+            elif filt in HST_FILTERS:
+                encircled = ascii.read(PATH_HST_ENERGY)
+            else:
+                print(f'{filt} is NOT a valid filter!')
+                return
+
+            # max_rad = radius[-1]
+            large_rad = encircled['aper_radius'] # arcsec
+            large_ee =  encircled[filt]
 
         ok = radii<norm_rad
         radii = radii[ok]
         cog = cog[ok]
         cog *= large_ee[np.argmin(np.abs(large_rad-norm_rad))] / cog[-1]
         radii = np.array(list(radii)+list(large_rad[large_rad>norm_rad]))
-        cog = np.array(list(cog)+list(large_ee[large_rad>norm_rad]))
+        cog_norm = np.array(list(cog)+list(large_ee[large_rad>norm_rad]))
+    else:
+        cog_norm = 1. * cog
 
     import scipy.interpolate
-    modcog_norm = scipy.interpolate.interp1d(radii, cog, fill_value = 'extrapolate')
+    modcog_norm = scipy.interpolate.interp1d(radii, cog_norm, fill_value = 'extrapolate')
 
     if nearrad is None:
-        return radii, cog, modcog_norm
+        return radii, cog_norm, modcog_norm
 
     else:
         output = modcog_norm(nearrad)
@@ -402,11 +432,16 @@ def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=No
         return output
 
 def compute_isofluxes(seg_flat, sci_flat):
-    isofluxes = np.zeros(np.max(seg_flat))
-    for idx, val in zip(seg_flat, sci_flat):
-        if idx == 0: continue
-        isofluxes[idx-1] += val
-    return isofluxes
+    """Sum sci_flat over the pixels of each segment ID > 0, in ascending ID order.
+
+    Vectorised with np.bincount; the per-pixel Python loop it replaces took hours on a
+    1e8-pixel segmap. Output order matches np.unique(seg_flat[seg_flat > 0]).
+    """
+    src = seg_flat > 0
+    seg_src = seg_flat[src]
+    sums = np.bincount(seg_src, weights=sci_flat[src], minlength=int(seg_src.max()) + 1)
+    idlist = np.unique(seg_src)
+    return sums[idlist].astype(np.float32)
 
 def find_friends(seg):
     from scipy.ndimage import label
@@ -439,7 +474,7 @@ def get_webbpsf(filt, field='uncover', angle=None, fov=4, og_fov=10, pixscl=None
     import os
     from astropy.io import ascii
 
-    from config import SW_FILTERS, LW_FILTERS, PATH_SW_ENERGY, PATH_LW_ENERGY, PATH_NIRISS_ENERGY
+    from config import SW_FILTERS, LW_FILTERS, PATH_SW_ENERGY, PATH_LW_ENERGY
 
     print(f'{filt} at {fov}" FOV')
 
@@ -550,15 +585,14 @@ def make_cutout(ra, dec, size, nickname, filters, dir_images, precomp=None, row=
 
     if plot:
         if len(filters) > 7:
-            fig, axes = plt.subplots(ncols=10, nrows=2, figsize=(3*10, 3*3))
+            fig, axes = plt.subplots(ncols=8, nrows=2, figsize=(3*10, 3*3))
         else:
             fig, axes = plt.subplots(ncols=len(filters), figsize=(3*len(filters), 3))
 
     for filt, ax in zip(filters, axes.flatten()):
-        print(filt)
 
         if precomp is None:
-            fn = glob.glob(os.path.join(dir_images, f'*{filt}*_skysubvar.fits.gz'))[0]
+            fn = glob.glob(os.path.join(dir_images, f'*{filt}*_sci*.fits.gz'))[0]
             if not os.path.exists(fn):
                 print(f'WARNING -- image for {filt} does not exist at {fn}. Skipping!')
                 continue
@@ -630,7 +664,7 @@ def make_cutout(ra, dec, size, nickname, filters, dir_images, precomp=None, row=
                 scale = 1
             ax.imshow(img, cmap='RdGy', norm=SymLogNorm(3*rms, 1, -scale, scale))
             # print(flux, fluxerr, snr)
-            ax.text(0.05, 1.05, f'{filt}\n{flux:2.2f}+/-{fluxerr:2.2f}\n10*nJy (S/N:{snr:2.2f})', transform=ax.transAxes)
+            ax.text(0.05, 1.05, f'{filt}\n{flux:2.2f}+/-{fluxerr:2.2f} 10*nJy (S/N:{snr:2.2f})', transform=ax.transAxes)
             ax.axes.xaxis.set_visible(False)
             ax.axes.yaxis.set_visible(False)
 
@@ -747,7 +781,7 @@ def get_gaia_radec_at_time(gaia_tbl, date=2015.5, format='decimalyear'):
     return(coord_at_time)
 
 
-def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=None, col2=None, return_idx=False, checkmask=True):
+def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=None, col2=None, return_idx=False, checkmask=True, unique=False):
     """Quick crossmatching of catalogs, including debug plots.
 
     Parameters
@@ -833,6 +867,18 @@ def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=Non
 
         coord_primary = SkyCoord(coord_primary.ra - dra, coord_primary.dec - ddec)
 
+        if unique:
+            element_counts = Counter(idx[sel_thresh])
+            non_unique_elements = {element for element, count in element_counts.items() if count > 1}
+
+            non_unique_indices = []
+            for i, item in enumerate(idx):
+                if item in non_unique_elements:
+                    non_unique_indices.append(i)
+
+            sel_thresh[non_unique_indices]=False
+
+
         if verbose > 0:
             Nthresh = np.sum(sel_thresh)
             pc = Nthresh / len(cat1) * 100
@@ -863,6 +909,7 @@ def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=Non
         ax[1].axvline(0, ls='dotted', c='k')
         ax[1].axhline(0, ls='dotted', c='k')
         ax[1].set(xlim=(-pthresh, pthresh), ylim=(-pthresh, pthresh), xlabel='arcsec')
+        plt.close()
 
 
     idx1 = np.arange(len(cat1))

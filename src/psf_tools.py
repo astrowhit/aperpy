@@ -21,6 +21,7 @@ from photutils.centroids import centroid_com
 from astropy.modeling.fitting import LinearLSQFitter, FittingWithOutlierRemoval
 from astropy.modeling.models import Linear1D
 import astropy.units as u
+import re
 import os
 import glob
 
@@ -38,6 +39,9 @@ import matplotlib.scale as mscale
 import matplotlib.transforms as mtransforms
 import matplotlib.ticker as ticker
 
+import warnings
+from astropy.utils.exceptions import AstropyUserWarning
+warnings.filterwarnings("ignore",category=AstropyUserWarning)
 
 def plot_profile(psf, target):
     shape = psf.shape
@@ -102,7 +106,7 @@ def measure_curve_of_growth(image, position=None, radii=None, rnorm='auto', nrad
     # Calculate the centroid of the source in the image
     if type(position) is type(None):
 #        x0, y0 = centroid_2dg(image)
-         image[np.isnan(image)] = 1e-31
+         image[np.isnan(image)] = 1e-31  # centroid_com returns NaN if any pixel is NaN
          position = centroid_com(image)
 
     if rnorm == 'auto': rnorm = image.shape[1]/2.0
@@ -297,20 +301,12 @@ def get_filename(imagedir, filt, skyext=''):
     return filename, starname
 
 
-def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.,2.,4.,7.5], range=[0,4], mag_lim = 24.0,
-               threshold_min = -0.5, threshold_mode=[-0.2,0.2], shift_lim=2, zp=28.9, instars=None, showme=True, label='',
-               outdir='./', plotdir='./', exclude_positions=None):
+def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,2.,4.,7.5], range=[1.2,4], mag_lim = 24.0,
+               threshold_min = -0.5, threshold_max = 10, threshold_mode=[-0.2,0.2], shift_lim=2, zp=28.9, instars=None,
+               showme=True, label='', outdir='./', plotdir='./', exclude_positions=None):
 
-
-    # range = [0, 2]
-    # radii = [0.5,1.,2.,4.,7.5]
-    # radii = [0.5, 0.5, 1., 3., 5.]
-    if 'wu_' in filename:
-        radii = [0.5, 1., 4., 8., 10.]
-        range = [0, 1.5]
-        # 0.2 - 0.8" radius --> 0.929 / 0.816 ~ 1.14
-        # 0.04"/pix, so 0.2" = 5 pix, 0.8" = 20 pix
-        mag_lim = 27.0
+    filt=re.search('[Ff][0-9][0-9][0-9][a-z]*[-_]',filename).group()[:-1]
+    print(filt)
 
     img, hdr = fits.getdata(filename, header=True)
     wcs = WCS(hdr)
@@ -319,7 +315,7 @@ def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.
     sig = mad_std(imgb[imgb>0], ignore_nan=True)/block_size
 
 #    img[~np.isfinite(img)] = 0.0
-    peaks = find_peaks(img, threshold=10*sig, npeaks=npeaks)
+    peaks = find_peaks(img, threshold=threshold_max*sig, npeaks=npeaks)
     # print(peaks)
     peaks.rename_column('x_peak','x')
     peaks.rename_column('y_peak','y')
@@ -342,6 +338,10 @@ def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.
 
     t0 = time.time()
     stars = []
+
+    from regions import Regions, CirclePixelRegion, PixCoord
+    regs=[]
+
     for ip,p in enumerate(peaks):
         co = Cutout2D(img, (p['x'], p['y']), size, mode='partial')
         # measure offset, feed it to measure cog
@@ -358,6 +358,12 @@ def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.
         co.profile = profile
         stars.append(co)
 
+        for rr in radii:
+            regs.append(CirclePixelRegion(PixCoord(x=p['x'],y=p['y']),radius=rr))
+    bigreg = Regions(regs)
+    bigreg.write(f'{outdir}{filt}_star_loc.reg', overwrite=True, format='ds9')
+
+
     stars = np.array(stars)
 
     peaks['mag'] = zp-2.5*np.log10(peaks['r4'])
@@ -371,24 +377,12 @@ def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.
                (np.abs(peaks['x0']) < shift_lim_root) & (np.abs(peaks['y0']) < shift_lim_root)
 
     # ratio apertures @@@ hardcoded
-    if 'f115wn' in filename: range = [0,2]
-    if 'f444w' in filename: range = [0,3]
-    if 'f160w' in filename: range = [2,4]
-    # if 'f090w' in filename: range = [1.3, 2]
-    # if 'f150wn' in filename: range = [0, 2]
-    # if 'f200wn' in filename: range = [0, 2]
-    # h = np.histogram(r[(r>range[0]) & (r<range[1]) & ok_mag], bins=np.arange(0, range[1], threshold_mode[1]/2.),range=range)
-    counts, bin_edges = np.histogram(
-        r[(r>range[0]) & (r<range[1]) & ok_mag],
-        bins=np.arange(0, range[1], threshold_mode[1]/2.),
-        range=range
-    )
-    ih = np.argmax(counts)
-    print(f'Histogram peak at {bin_edges[ih]}')
-    rmode = bin_edges[ih]
+    h = np.histogram(r[(r>range[0]) & ok_mag], bins=np.arange(0, range[1], threshold_mode[1]/2.),range=range)
+    ih = np.argmax(h[0])
+    rmode = h[1][ih]
     ok_mode =  ((r/rmode-1) > threshold_mode[0]) & ((r/rmode-1) < threshold_mode[1])
     ok = ok_phot & ok_mode & ok_min & ok_shift & ok_mag
-        
+
     # sigma clip around linear relation
     try:
         fitter = FittingWithOutlierRemoval(LinearLSQFitter(), sigma_clip, sigma=2.8, niter=2)
@@ -424,7 +418,7 @@ def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.
 
         plt.subplot(232)
         ratio_median = np.nanmedian(r[ok])
-        if np.isnan(ratio_median):
+        if np.isnan(ratio_median):  # no star passed the cuts; keep the plot limits finite
             ratio_median = 1
         plt.scatter(mags,r,10)
         plt.scatter(mags[~ok_shift],r[~ok_shift],10,label='bad shift',c='C2')
@@ -437,12 +431,8 @@ def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.
         plt.title('aper(2) / aper(4) vs mag(aper(4))')
 
         plt.subplot(233)
-        _ = plt.hist(r,bins=np.arange(0, 4, threshold_mode[1]/2.))
-        _ = plt.hist(r[ok],bins=np.arange(0, 4, threshold_mode[1]/2.))
-        _ = plt.step(bin_edges[:-1], counts, where="mid")
-
-        # _ = plt.hist(r[(r>range[0]) & (r<range[1]) & ok_mag], bins=np.arange(0, range[1], threshold_mode[1]/2.))
-        plt.xlim(0, ratio_median+1)
+        _ = plt.hist(r,bins=int(range[1])*20,range=range)
+        _ = plt.hist(r[ok],bins=int(range[1])*20,range=range)
         plt.title('aper(2) / aper(4)')
 
         plt.subplot(234)
@@ -464,34 +454,34 @@ def find_stars(filename=None, block_size=5, npeaks=10000, size=15, radii=[0.5,1.
         plt.axis('scaled')
         plt.title('position (pix)')
         plt.tight_layout()
-        suffix = '.fits' + filename.split('.fits')[-1]
-        plt.savefig(outdir+'/'+os.path.basename(filename).replace(suffix,'_diagnostic.pdf'))
-        
+        # suffix = '.fits' + filename.split('.fits')[-1]
+        # plt.savefig(outdir+'/'+os.path.basename(filename).replace(suffix,'_diagnostic.pdf'))
+        plt.savefig(f'{outdir}{filt}_psf_diagnostic.pdf')
+
         dd = [st.data for st in stars[ok]]
         title = ['{} {:.1f} {:.2f} {:.2f} {:.1f} {:.1f}'.format(ii, mm, pp,qq,xx,yy) for ii,mm,pp,qq,xx,yy in zip(peaks['id'][ok],mags[ok],peaks['p1'][ok],peaks['minv'][ok],peaks['x0'][ok],peaks['y0'][ok])]
         imshow(dd,nsig=30,title=title)
         plt.tight_layout()
-        plt.savefig(outdir+'/'+os.path.basename(filename).replace(suffix,'_star_stamps.pdf'))
-    
-    peaks[ok].write(outdir+'/'+os.path.basename(filename).replace(suffix,'_star_cat.fits'),overwrite=True)
-                
+        # plt.savefig(outdir+'/'+os.path.basename(filename).replace(suffix,'_star_stamps.pdf'))
+        plt.savefig(f'{outdir}{filt}_star_stamps.pdf')
+
+    # peaks[ok].write(outdir+'/'+os.path.basename(filename).replace(suffix,'_star_cat.fits'),overwrite=True)
+    peaks[ok].write(f'{outdir}{filt}_star_cat.fits',overwrite=True)
+
     return peaks[ok], stars[ok]
 
 
 import cv2
 from astropy.wcs import WCS
 from astropy.nddata import Cutout2D
-from scipy.ndimage import shift
 from photutils.aperture import CircularAperture, aperture_photometry
 from astropy.table import hstack
 import pickle
 from astropy.io import fits
 
-import cv2
-
 from astropy.stats import sigma_clip
 
-from scipy.ndimage import binary_dilation, binary_erosion
+from scipy.ndimage import shift, binary_dilation, binary_erosion
 from skimage.morphology import (square, rectangle, diamond, disk, cube,
                                 octahedron, ball, octagon, star)
 
@@ -505,7 +495,6 @@ def sigma_clip_3d(data, maxiters=2, axis=0, **kwargs):
         clipped_data, lo, hi = sigma_clip(clipped_data, maxiters=0, axis=0, masked=True, grow=False, return_bounds=True, **kwargs)
         # grow mask
         for i in range(len(clipped_data.mask)): clipped_data.mask[i,:,:] = grow(clipped_data.mask[i,:,:],iterations=1)
-
     return np.mean(clipped_data,axis=axis), lo, hi, clipped_data
 
 # interpolation=cv2.INTER_LANCZOS4
@@ -613,7 +602,6 @@ class PSF():
 
     def select(self, snr_lim = 800, dshift_lim=3, mask_lim=0.40, phot_frac_mask_lim = 0.85, showme=False, **kwargs):
         self.ok = (self.cat['dshift'] < dshift_lim) & (self.cat['snr'] > snr_lim) & (self.cat['frac_mask'] < mask_lim) & (self.cat['phot_frac_mask'] > phot_frac_mask_lim)
-
     #(self.cat['cmin'] >= -1.5)  #& (self.cat['cmin'] >= -1.5)
         self.cat['ok'] = np.int32(self.ok)
         self.cat['ok_shift'] = (self.cat['dshift'] < dshift_lim)
@@ -625,35 +613,33 @@ class PSF():
             if 'id' not in c: self.cat[c].format='.3g'
 
         if showme:
-            title = f"{self.cat['id']}, {self.cat['ok']}"
+            title = [f"{idl}, {okk}" for idl,okk in
+                     zip(self.cat['id'],self.cat['ok'])]
             fig, ax = imshow(self.data, title=title,**kwargs)
             fig.savefig('test.pdf',dpi=300)
             # self.cat.pprint_all()
 
 
-    def stack(self,sigma=3,maxiters=2):
+    def stack(self,sigma=3,maxiters=1):
         iok = np.where(self.ok)[0]
-        print(f'NUMBER OF OK STAMPS: {len(iok)}')
 
         norm = self.cat['phot'][iok]
         data = self.data_orig[iok].copy()
         for i in np.arange(len(data)): data[i] = data[i]/norm[i]
 
-        print(f'NUMBER OF > 0 PIXELS IN PCUBE: {np.sum(data > 0)}')
         stack, lo, hi, clipped = sigma_clip_3d(data,sigma=sigma,axis=0,maxiters=maxiters)
-        self.clipped = clipped
 
-        print(f'NUMBER OF > 0 PIXELS IN STACK: {np.sum(stack > 0)}')
+        self.clipped = clipped
        # self.clipped[~np.isfinite(self.clipped)] = 0
 
         # print('-',len(self.ok[self.ok]))
-
+        
         for i in np.arange(len(data)):
-            self.ok[iok[i]] = self.ok[iok[i]] and ~self.clipped[i].mask[50,50]
+            self.ok[iok[i]] = self.ok[iok[i]] and ~self.clipped[i].mask[int(self.nx)//2,int(self.nx)//2]
             self.data[iok[i]].mask = self.clipped[i].mask
             mask = self.data[iok[i]].mask
             self.cat['frac_mask'][iok[i]] = np.size(mask[mask]) / np.size(mask)
-
+        
         self.psf_average = stack
         self.cat['phot_frac_mask'] = self.phot(radius=self.norm_radius)/self.cat['phot']
 
@@ -711,7 +697,8 @@ class PSF():
 
         self.cat[self.ok].write('_'.join([outname, 'psf_cat.fits']),overwrite=True)
 
-        title = f"{self.cat['id']}, {self.cat['ok']}"
+        title = [f"{idl}, {okl}" for idl, okl in 
+                 zip(self.cat['id'].data,self.cat['ok'].data)]
         fig, ax = imshow(self.data, nsig=30, title=title)
         fig.savefig('_'.join([outname, 'psf_stamps.pdf']),dpi=300)
 
@@ -1059,16 +1046,21 @@ if 0:
     plt.show()
 
 def renorm_psf(psfmodel, filt, fov=4.04, pixscl=0.04):
-    
+
     filt = filt.upper()
 
     # Encircled energy for WFC3 IR within 2" radius, ACS Optical, and UVIS from HST docs
     encircled = {}
-    encircled['F225W'] = 0.993
-    encircled['F275W'] = 0.984
-    encircled['F336W'] = 0.9905
+    encircled['F200LPU'] = 0.985
+    encircled['F225WU'] = 0.993
+    encircled['F275WU'] = 0.984
+    encircled['F336WU'] = 0.9905
+    encircled['F350LPU'] = 0.98036
+    encircled['F390WU'] = 0.98865
     encircled['F435W'] = 0.979
+    encircled['F475W'] = 0.979
     encircled['F606W'] = 0.975
+    encircled['F625W'] = 0.974
     encircled['F775W'] = 0.972
     encircled['F814W'] = 0.972
     encircled['F850LP'] = 0.970
@@ -1077,14 +1069,27 @@ def renorm_psf(psfmodel, filt, fov=4.04, pixscl=0.04):
     encircled['F125W'] = 0.969
     encircled['F140W'] = 0.967
     encircled['F160W'] = 0.966
-    encircled['F090W'] = 0.9837
-    encircled['F115W'] = 0.9822
-    encircled['F150W'] = 0.9804
-    encircled['F200W'] = 0.9767
-    encircled['F277W'] = 0.9691
-    encircled['F356W'] = 0.9618
-    encircled['F410M'] = 0.9568
-    encircled['F444W'] = 0.9546
+    encircled['F070W'] = 0.992
+    encircled['F090W'] = 0.989
+    encircled['F115W'] = 0.987
+    encircled['F140M'] = 0.984
+    encircled['F150W2'] = 0.984
+    encircled['F150W'] = 0.983
+    encircled['F162M'] = 0.982
+    encircled['F182M'] = 0.980
+    encircled['F200W'] = 0.979
+    encircled['F210M'] = 0.978
+    encircled['F250M'] = 0.973
+    encircled['F277W'] = 0.971
+    encircled['F300M'] = 0.968
+    encircled['F335M'] = 0.964
+    encircled['F356W'] = 0.963
+    encircled['F360M'] = 0.962
+    encircled['F410M'] = 0.958
+    encircled['F430M'] = 0.956
+    encircled['F444W'] = 0.956
+    encircled['F460M'] = 0.953
+    encircled['F480M'] = 0.952          
 
     # Normalize to correct for missing flux
     # Has to be done encircled! Ensquared were calibated to zero angle...

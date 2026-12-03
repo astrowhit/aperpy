@@ -1,4 +1,4 @@
-import os, sys
+import os, sys, glob
 import multiprocessing
 if __name__ == '__main__':
     multiprocessing.set_start_method('fork')
@@ -6,18 +6,27 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from astropy.table import Table
 
 import eazy
-from eazy.photoz import PhotoZ
+import eazy.utils
+import eazy.photoz
+import eazy.hdf5
 print(eazy.__version__)
 
-# Symlink templates & filters from the eazy-code repository
-# envpath = os.getenv('EAZYCODE')
-# if envpath is None:
-#     envpath = os.path.join(eazy.utils.path_to_eazy_data(), 'eazy-photoz')
-# print('EAZYCODE = '+envpath)
-
+# Fetch the eazy-photoz data (templates, filters) if they are not already installed
 eazy.fetch_eazy_photoz()
+
+# Symlink templates & filters from the eazy-code repository
+envpath = os.getenv('EAZYCODE')
+if envpath is None:
+    envpath = os.path.join(eazy.utils.path_to_eazy_data(), 'eazy-photoz')
+print('EAZYCODE = '+envpath)
+
+try:
+    eazy.symlink_eazy_inputs()
+except:
+    Warning('Could not add symlinks...might be OK.')
 
 # quiet numpy/astropy warnings
 import warnings
@@ -36,9 +45,20 @@ if 'SUPER' not in sys.argv[4]:
 else:
     APERSIZE = 'SUPER'
 TEMPLATES = sys.argv[5]
+ITERATE_ZP = eval(sys.argv[6])
 
-from config import DIR_CATALOGS, DET_TYPE, TRANSLATE_FNAME, TARGET_ZP, ITERATE_ZP, FILTERS, MATCH_BAND, PROJECT, VERSION, ITERATE_ZP_LIKE_GABE
+from config import DIR_CATALOGS, DETECTION_GROUPS, TRANSLATE_FNAME, TARGET_ZP, \
+                   FILTERS, MATCH_BAND, PROJECT, VERSION, OVERWRITE, \
+                   EAZY_FLOOR, COVERAGE_USE, COV_NAME, COV_SEL_EAZY, \
+                   SN_LIM_EAZY, SN_FILT_EAZY, COVERAGE2_USE, COV2_NAME, COV2_SEL_EAZY, \
+                   NBANDS_USE, NBANDS_NAME, NBANDS_SEL_EAZY, NBANDS_NLIM_EAZY, \
+                   NBANDS2_USE, NBANDS2_NAME, NBANDS2_SEL_EAZY, NBANDS2_NLIM_EAZY
+try:
+    from config import ITERATE_ZP_LIKE_GABE
+except ImportError:  # older configs predate this option
+    ITERATE_ZP_LIKE_GABE = False
 
+DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
 
 translate_file = os.path.join(DIR_CONFIG, TRANSLATE_FNAME)
@@ -57,11 +77,25 @@ is_zpiter = ''
 if ITERATE_ZP | ITERATE_ZP_LIKE_GABE:
     is_zpiter = 'zpiter_'
 
-# is_zpiter = 'NO_HST_FILTERS'
+catalog_path = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_CATALOG.fits")
+if EAZY_FLOOR: 
+    catalog = Table.read(catalog_path)
 
-params['CATALOG_FILE'] = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_v{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_CATALOG.fits")
-params['MAIN_OUTPUT_FILE'] = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_v{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG.{TEMPLATES}.eazypy")
+    # set 5% error floor for sources with err<0.05*phot
+    for col in catalog.colnames:
+        if 'f_' in col:
+            SN_mask = (catalog[col]/catalog[col.replace('f_','e_')]) > 20
+            catalog[col.replace('f_','e_')][SN_mask] = catalog[col][SN_mask]/20
+    catalog_path=catalog_path.replace('.fits','.ezinput.fits')
+    catalog.write(catalog_path,overwrite=True)
+    params['SYS_ERR'] = 0
 
+else: params['SYS_ERR'] = 0.05
+
+
+params['CATALOG_FILE'] = catalog_path
+params['MAIN_OUTPUT_FILE'] = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG.{TEMPLATES}.eazypy")
+zout_name = os.path.join(FULLDIR_CATALOGS, f'{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.zout.fits')
 
 params['APPLY_PRIOR'] = 'n'
 params['PRIOR_ABZP'] = TARGET_ZP
@@ -70,7 +104,14 @@ params['CAT_HAS_EXTCORR'] = 'y'
 params['N_MIN_COLORS'] = 2
 params['Z_COLUMN'] = 'z_phot'
 params['USE_ZSPEC_FOR_REST'] = 'n'
-params['SYS_ERR'] = 0.05
+
+UBVJ_FILTERS = [153,154,155,161] # Maiz-Appellaniz & 2MASS
+
+RF_FILTERS = [270, 274] # UV tophat
+RF_FILTERS += [120, 121] # GALEX
+RF_FILTERS += [156, 157, 158, 159, 160] #SDSS
+RF_FILTERS += [161, 162, 163] # 2MASS
+RF_FILTERS += [414, 415, 416] # synthetic ugi (Antwi-Danso+22)
 
 
 params['Z_MAX'] = 20. #30.
@@ -84,87 +125,138 @@ elif TEMPLATES == 'sfhz_blue':
     params['TEMPLATES_FILE'] = 'templates/sfhz/blue_sfhz_13.param'
 elif TEMPLATES == 'sfhz_blue_agn':
     params['TEMPLATES_FILE'] = 'templates/sfhz/agn_blue_sfhz_13.param'
+elif TEMPLATES == 'larson':
+    params['TEMPLATES_FILE'] = 'templates/LarsonTemp/newtemp_fsps_L22tweaked_v2.param'
+else:
+   print(f'{TEMPLATES} does not exist! Check Config.')
+   raise
 
 params['VERBOSITY'] = 1
 
 # from astropy.cosmology import WMAP9
+print(zout_name)
+if OVERWRITE or not os.path.exists(zout_name):
+    ez = eazy.photoz.PhotoZ(param_file=None,  #cosmology=WMAP9,
+                                translate_file=translate_file,
+                                zeropoint_file=None, params=params,
+                                load_prior=False, load_products=False)
 
-ez = PhotoZ(param_file=None,  #cosmology=WMAP9,
-                              translate_file=translate_file,
-                              zeropoint_file=None, params=params,
-                              load_prior=False, load_products=False)
+    print(ez.cosmology)
 
-print(ez.cosmology)
+    NITER = 5
+    NBIN = np.minimum(ez.NOBJ//100, 180)
 
-NITER = 5
-NBIN = np.minimum(ez.NOBJ//100, 180)
+    ez.cat = ez.cat.filled(-99)
 
-ez.cat = ez.cat.filled(-99)
+    ez.param.params['VERBOSITY'] = 1.
 
-ez.param.params['VERBOSITY'] = 1.
+    if ITERATE_ZP:
+        for iter in range(NITER):
+            print('Iteration: ', iter)
 
-if ITERATE_ZP:
-    for iter in range(NITER):
-        print('Iteration: ', iter)
+            sn = ez.fnu/ez.efnu
+            clip = (sn > 10).sum(axis=1) > 6
+            clip &= ez.cat['use_phot'] == 1
+            ez.iterate_zp_templates(idx=ez.idx[clip], update_templates=False,
+                                    update_zeropoints=True, iter=iter, n_proc=8,
+                                    save_templates=False, error_residuals=(iter > 0),
+                                    NBIN=NBIN, get_spatial_offset=False)
 
-        sn = ez.fnu/ez.efnu
-        clip = (sn > 10).sum(axis=1) > 6
-        clip &= ez.cat['use_phot'] == 1
-        ez.iterate_zp_templates(idx=ez.idx[clip], update_templates=False,
-                                update_zeropoints=True, iter=iter, n_proc=8,
-                                save_templates=False, error_residuals=(iter > 0),
-                                NBIN=NBIN, get_spatial_offset=False)
-        
-if ITERATE_ZP_LIKE_GABE:
-    bright = (TARGET_ZP - 2.5*np.log10(ez.cat['f_f444w']) ) < 26
-    bright &= ez.cat['use_phot'] == 1
-    ref_filter = 377 #f444w
-    zp_iter = 0
-    ez.fit_catalog(n_proc=8, selection=bright)
+    if ITERATE_ZP_LIKE_GABE:
+        # bright-source bspline residual iteration (G. Brammer's recipe); reference filter is MATCH_BAND
+        bright = (TARGET_ZP - 2.5*np.log10(ez.cat[f'f_{MATCH_BAND}']) ) < 26
+        bright &= ez.cat['use_phot'] == 1
+        ref_filter = ez.f_numbers[list(ez.flux_columns).index(f'f_{MATCH_BAND}')]
+        zp_iter = 0
+        ez.fit_catalog(n_proc=8, selection=bright)
 
-    while zp_iter < 3:
-        zp_iter += 1
+        while zp_iter < 3:
+            zp_iter += 1
 
-        _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=True, selection=bright, 
-                        update_templates=False)
-        ez.fit_at_zbest()
-        
-        #spatial zeropoints
-        if (zp_iter > 1):
-            ez.spatial_statistics(apply=True, close=False, cmap='cubehelix', nbin=(25, 25), 
-                                    catalog_mask=bright, save_results=False)
-            
-        import numpy as np
-        print('# ix filt f_number zp')
-        print(f'# iter {zp_iter}')
-        for i in np.argsort(ez.lc):
-            print(f"{i:2} {ez.flux_columns[i].split('_')[0]:12} {ez.f_numbers[i]:3} {ez.zp[i]:.3f}")
-        
-        _ = ez.fit_catalog(n_proc=8, selection=bright)
+            _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=True, selection=bright,
+                            update_templates=False)
+            ez.fit_at_zbest()
 
-        _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=False, selection=bright, 
-                        update_templates=False) 
-        
-        _.savefig(f"{ez.param['MAIN_OUTPUT_FILE']}.residuals.{zp_iter:03d}.png")
+            #spatial zeropoints
+            if (zp_iter > 1):
+                ez.spatial_statistics(apply=True, close=False, cmap='cubehelix', nbin=(25, 25),
+                                        catalog_mask=bright, save_results=False)
+
+            print('# ix filt f_number zp')
+            print(f'# iter {zp_iter}')
+            for i in np.argsort(ez.lc):
+                print(f"{i:2} {ez.flux_columns[i].split('_')[0]:12} {ez.f_numbers[i]:3} {ez.zp[i]:.3f}")
+
+            _ = ez.fit_catalog(n_proc=8, selection=bright)
+
+            _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=False, selection=bright,
+                            update_templates=False)
+
+            _.savefig(f"{ez.param['MAIN_OUTPUT_FILE']}.residuals.{zp_iter:03d}.png")
+
+    # Turn off error corrections derived above
+    # ez.efnu = ez.efnu_orig
+    ez.set_sys_err(positive=True)
+
+    # Full catalog
+    sample = ez.idx # all
+
+    ez.fit_parallel(sample, n_proc=8, prior=False, beta_prior=False)
+
+    comp_sel = ez.cat['use_phot']==1
+    if COVERAGE_USE and COV_SEL_EAZY:
+        comp_sel &= ez.cat[f'flag_{COV_NAME.lower()}_coverage'] == 1
+    if COVERAGE2_USE and COV2_SEL_EAZY:
+        comp_sel &= ez.cat[f'flag_{COV2_NAME.lower()}_coverage'] == 1
+    if NBANDS_USE and NBANDS_SEL_EAZY:
+        comp_sel &= (ez.cat[f'n_bands_{NBANDS_NAME.lower()}'] >= NBANDS_NLIM_EAZY)
+    if NBANDS2_USE and NBANDS2_SEL_EAZY:
+        comp_sel &= (ez.cat[f'n_bands_{NBANDS2_NAME.lower()}'] >= NBANDS2_NLIM_EAZY)
+    if SN_FILT_EAZY.lower() != 'kron':
+        comp_sel &= (ez.cat[f'f_{SN_FILT_EAZY}']/ez.cat[f'e_{SN_FILT_EAZY}']) > SN_LIM_EAZY
+    else:
+        comp_sel &= (ez.cat[f'faper_{SN_FILT_EAZY.upper()}']/ez.cat[f'eaper_{SN_FILT_EAZY.upper()}']) > SN_LIM_EAZY
+
+    ez.zphot_zspec(include_errors=False, zmax=10.5, selection=comp_sel, title=PROJECT.upper())
+    fig = plt.gcf()
+    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.photoz-specz.pdf'))
 
 
-# Turn off error corrections derived above
-# ez.efnu = ez.efnu_orig
-ez.set_sys_err(positive=True)
+else:
+    print('EAzY will not be rerun. Check OVERWRITE param in config '
+          'if this is not the desired effect.')
 
-# Full catalog
-sample = ez.idx # all
+    pcat = Table.read(catalog_path).filled(-99)
+    ezcat = Table.read(zout_name).filled(-99)
+    zbest = ezcat['z_phot']
+    ZSPEC = ezcat['z_spec']
 
-ez.fit_parallel(sample, n_proc=8, prior=False, beta_prior=False)
-
-ez.zphot_zspec(include_errors=True, zmax=6.5, selection=ez.cat['use_phot']==1)
-fig = plt.gcf()
-fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_v{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.photoz-specz.pdf'))
-
+    selection = pcat['use_phot']==1
+    if COVERAGE_USE and COV_SEL_EAZY:
+        selection &= pcat[f'flag_{COV_NAME.lower()}_coverage'] == 1
+    if COVERAGE2_USE and COV2_SEL_EAZY:
+        selection &= pcat[f'flag_{COV2_NAME.lower()}_coverage'] == 1
+    if NBANDS_USE and NBANDS_SEL_EAZY:
+        selection &= (pcat[f'n_bands_{NBANDS_NAME.lower()}'] >= NBANDS_NLIM_EAZY)
+    if NBANDS2_USE and NBANDS2_SEL_EAZY:
+        selection &= (pcat[f'n_bands_{NBANDS2_NAME.lower()}'] >= NBANDS2_NLIM_EAZY)
+    if SN_FILT_EAZY.lower() != 'kron':
+        selection &= (pcat[f'f_{SN_FILT_EAZY}']/pcat[f'e_{SN_FILT_EAZY}']) > SN_LIM_EAZY
+    else:
+        selection &= (pcat[f'faper_{SN_FILT_EAZY.upper()}']/pcat[f'eaper_{SN_FILT_EAZY.upper()}']) > SN_LIM_EAZY
+    
+    fig = eazy.utils.zphot_zspec(zbest, ZSPEC, 
+                        zlimits=None, title=PROJECT.upper(),
+                        selection=selection, min_zphot=0.02, 
+                        zmin=0, zmax=10.5)
+    fig = plt.gcf()
+    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.photoz-specz.pdf'))
+    sys.exit()
 
 zout, hdu = ez.standard_output(rf_pad_width=0.5, rf_max_err=2, n_proc=2,
-                                 prior=False, beta_prior=False,
-                                 extra_rf_filters=[270, 274, 414, 415, 416])
+                               prior=False, beta_prior=False,
+                               UBVJ=UBVJ_FILTERS, 
+                               extra_rf_filters = RF_FILTERS)
 
 ez.fit_phoenix_stars()
 star_coln = ['star_chi2', 'star_min_ix', 'star_min_chi2', 'star_min_chinu']
@@ -195,9 +287,8 @@ zout['uvj_class'] = clas
 
 zout['flag_eazy'] = np.where( (zout['z_phot']>0) & np.isfinite(zout['mass']) & (zout['z_phot_chi2'] < 300), 1, 0)
 
-zout.write(os.path.join(FULLDIR_CATALOGS, f'{PROJECT}_v{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.zout.fits'), overwrite=True)
+zout.write(os.path.join(FULLDIR_CATALOGS, zout_name), overwrite=True)
 
-import eazy.hdf5
 eazy.hdf5.write_hdf5(ez, h5file=ez.param['MAIN_OUTPUT_FILE'] + '.h5')
 
 # Diagnostics
@@ -209,7 +300,7 @@ ztest = diff / ez.efnu
 dmag = -2.5*np.log10(ez.fnu/ez.fmodel)
 
 for test, ylabel, fname in zip((rel_diff, ztest, dmag),
-                        (r'Relative Flux $\frac{\rm{observed}-\rm{model}}{\rm{model}}$', r'$f$-test $\frac{\rm{observed}-\rm{model}}{\rm{uncertainty}}$', r'$\Delta$Mag observed - model (AB)'),
+                        ('Relative Flux $\\frac{\\rm{observed}-\\rm{model}}{\\rm{model}}$', '$f$-test $\\frac{\\rm{observed}-\\rm{model}}{\\rm{uncertainty}}$', '$\\Delta$Mag observed - model (AB)'),
                         ('reldiff_wav', 'ztest_wav', 'dmag_wav')
                         ):
 
@@ -219,7 +310,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
     if test is ztest:
         ax.set_ylim(-3, 3)
         hline = 1
-        ax.set_yticks((-2, 0, 2), (r'$-2\sigma$', r'$0\sigma$', r'$2\sigma$'))
+        ax.set_yticks((-2, 0, 2), ('$-2\\sigma$', '$0\\sigma$', '$2\\sigma$'))
     else:
         ax.set_ylim(-0.35, 0.35)
         hline = 0.1
@@ -243,10 +334,10 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
 
     axt.boxplot(test_ls, vert=True, positions=ez.pivot*1e-4, widths=0.1, tick_labels=FILTERS, flierprops={'marker':'.', 'markersize':2, 'alpha':0.1})
     axt.set(xlim=(0.05, 5))
-    ax.set(xlim=(0.1, 5), xlabel=r'Observed Wavelength ($\mu$m)', ylabel=ylabel)
+    ax.set(xlim=(0.1, 5), xlabel='Observed Wavelength ($\\mu$m)', ylabel=ylabel)
 
     fig.tight_layout()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_v{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
+    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
 
 
 # 2. mod - obs vs. z, per band
@@ -256,7 +347,7 @@ ztest = diff / ez.efnu
 dmag = -2.5*np.log10(ez.fnu/ez.fmodel)
 
 for test, ylabel, fname in zip((rel_diff, ztest, dmag),
-                        (r'Relative Flux $\frac{\rm{observed}-\rm{model}}{\rm{model}}$', r'$f$-test $\frac{\rm{observed}-\rm{model}}{\rm{uncertainty}}$', r'$\Delta$Mag observed - model (AB)'),
+                        ('Relative Flux $\\frac{\\rm{observed}-\\rm{model}}{\\rm{model}}$', '$f$-test $\\frac{\\rm{observed}-\\rm{model}}{\\rm{uncertainty}}$', '$\\Delta$Mag observed - model (AB)'),
                         ('reldiff_z', 'ztest_z', 'dmag_z')
                         ):
 
@@ -274,7 +365,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         if test is ztest:
             ax.set_ylim(-3, 3)
             hline = 1
-            ax.set_yticks((-2, 0, 2), (r'$-2\sigma$', r'$0\sigma$', r'$+2\sigma$'))
+            ax.set_yticks((-2, 0, 2), ('$-2\\sigma$', '$0\\sigma$', '$+2\\sigma$'))
         else:
             ax.set_ylim(-0.35, 0.35)
             hline = 0.1
@@ -296,10 +387,10 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         ax.fill_between(bin_centers, bstd[0], bstd[1], color='royalblue', alpha=0.2)
 
         delta = np.nanmedian(test[sanity,i])
-        ax.text(0.65, 0.8, rf'$\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
+        ax.text(0.65, 0.8, f'$\\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
 
     fig.tight_layout()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_v{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
+    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
 
 
 
@@ -310,7 +401,7 @@ ztest = diff / ez.efnu
 dmag = -2.5*np.log10(ez.fnu/ez.fmodel)
 
 for test, ylabel, fname in zip((rel_diff, ztest, dmag),
-                        (r'Relative Flux $\frac{\rm{observed}-\rm{model}}{\rm{model}}$', r'$f$-test $\frac{\rm{observed}-\rm{model}}{\rm{uncertainty}}$', r'$\Delta$Mag observed - model (AB)'),
+                        ('Relative Flux $\\frac{\\rm{observed}-\\rm{model}}{\\rm{model}}$', '$f$-test $\\frac{\\rm{observed}-\\rm{model}}{\\rm{uncertainty}}$', '$\\Delta$Mag observed - model (AB)'),
                         ('reldiff_mag', 'ztest_mag', 'dmag_mag')
                         ):
 
@@ -328,7 +419,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         if test is ztest:
             ax.set_ylim(-3, 3)
             hline = 1
-            ax.set_yticks((-2, 0, 2), (r'$-2\sigma$', r'$0\sigma$', r'$+2\sigma$'))
+            ax.set_yticks((-2, 0, 2), ('$-2\\sigma$', '$0\\sigma$', '$+2\\sigma$'))
         else:
             ax.set_ylim(-0.35, 0.35)
             hline = 0.1
@@ -356,10 +447,10 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         ax.fill_between(bin_centers, bstd[0], bstd[1], color='royalblue', alpha=0.2)
 
         delta = np.nanmedian(test[sanity,i])
-        ax.text(0.65, 0.8, rf'$\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
+        ax.text(0.65, 0.8, f'$\\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
 
     fig.tight_layout()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_v{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
+    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
 
 # Basic properties
 
@@ -373,12 +464,12 @@ sanity = ez.cat['use_phot'] == 1
 # z vs. M
 axes[0].scatter(zout['z_phot'][sanity], np.log10(zout['mass'][sanity]), s=3, c='grey', alpha=0.3)
 axes[0].scatter(zout['z_phot'][qg & sanity], np.log10(zout['mass'][qg & sanity]), s=3, c='orange')
-axes[0].set(xlabel=r'$z_{\rm phot}$', ylabel=r'Log$_{10}\,\mathcal{M}\,(\mathcal{M}_\odot)$')
+axes[0].set(xlabel='$z_{\\rm phot}$', ylabel=r'$\log_{10}(\mathcal{M}\/\mathcal{M}_\odot)$')
 
 # M vs. SFR
 axes[1].scatter(np.log10(zout['mass'][sanity]), np.log10(zout['sfr']/zout['mass'])[sanity], s=3, c='grey', alpha=0.3)
 axes[1].scatter(np.log10(zout['mass'][qg & sanity]), np.log10(zout['sfr'][qg & sanity]/zout['mass'][qg & sanity]), s=3, c='orange')
-axes[1].set(xlabel=r'Log$_{10}\,\mathcal{M}\,(\mathcal{M}_\odot)$', ylabel=r'Log$_{10}\,{\rm sSFR}\,(\mathcal{M}_\odot\,{\rm yr}^{-1})$')
+axes[1].set(xlabel=r'$\log_{10}(\mathcal{M}\/\mathcal{M}_\odot)$', ylabel=r'$\log$_{10}({\\rm sSFR}}/\mathcal{M}_\odot{\rm yr}^{-1})$')
 
 # UVJ
 axes[2].scatter(zout['v_j'][sanity], zout['u_v'][sanity], s=3, c='grey', alpha=0.3)
@@ -393,4 +484,4 @@ axes[3].set(xlabel=MATCH_BAND.upper())
 axes[3].semilogy()
 
 fig.tight_layout()
-fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_v{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_properties_scatter.pdf'))
+fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_properties_scatter.pdf'))
