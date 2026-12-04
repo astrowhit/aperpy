@@ -22,7 +22,7 @@ sfdmap2==0.2.2.post3
 # Image processing / geometry
 scikit-image==0.25.2
 opencv-python==4.10.0.84
-shapely
+shapely==2.2.0
 
 # Photometric redshifts (EAZY needs dust_attenuation from GitHub and h5py for eazy.hdf5)
 eazy==0.8.5

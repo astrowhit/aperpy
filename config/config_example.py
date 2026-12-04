@@ -232,9 +232,9 @@ ITERATE_ZP = True
 # EXPERTS ONLY
 ITERATE_ZP_LIKE_GABE = False
 EAZY_FLOOR = False
-MAG_PRIOR = True # use the eazy magnitude prior
-PRIOR_FILE = 'F160W' # eazy prior template filte (F160W, K, R)
-PRIOR_FILTER = 'f160w' #filter to use with magnitude prior, defaults to F160W
+MAG_PRIOR = False # use the eazy magnitude prior; off by default (False if unset)
+PRIOR_FILE = 'F160W' # eazy prior template filter (F160W, K, R); read only if MAG_PRIOR
+PRIOR_FILTER = 'f160w' # filter to use with magnitude prior; read only if MAG_PRIOR
 TEMPLATE_SETS = ['larson', ] #['larson','sfhz_blue_agn','sfhz']
 EAZY_APERS = ['SUPER',] #,0.20]
 SN_LIM_EAZY = 5 # S/N cutoff for comparing EAzY photo-z to spec-z

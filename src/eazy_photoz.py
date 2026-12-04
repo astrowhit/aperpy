@@ -48,12 +48,17 @@ from config import DIR_CATALOGS, DETECTION_GROUPS, TRANSLATE_FNAME, TARGET_ZP, \
                    EAZY_FLOOR, COVERAGE_USE, COV_NAME, COV_SEL_EAZY, \
                    SN_LIM_EAZY, SN_FILT_EAZY, COVERAGE2_USE, COV2_NAME, COV2_SEL_EAZY, \
                    NBANDS_USE, NBANDS_NAME, NBANDS_SEL_EAZY, NBANDS_NLIM_EAZY, \
-                   NBANDS2_USE, NBANDS2_NAME, NBANDS2_SEL_EAZY, NBANDS2_NLIM_EAZY, \
-                   MAG_PRIOR, PRIOR_FILE, PRIOR_FILTER
+                   NBANDS2_USE, NBANDS2_NAME, NBANDS2_SEL_EAZY, NBANDS2_NLIM_EAZY
 try:
     from config import ITERATE_ZP_LIKE_GABE
 except ImportError:
     ITERATE_ZP_LIKE_GABE = False
+try:
+    from config import MAG_PRIOR
+except ImportError:
+    MAG_PRIOR = False # magnitude prior off unless the config turns it on
+if MAG_PRIOR:
+    from config import PRIOR_FILE, PRIOR_FILTER
 
 DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
@@ -99,15 +104,15 @@ zout_name = os.path.join(FULLDIR_CATALOGS, f'{PROJECT}_{VERSION}_{DET_NICKNAME.s
 
 if MAG_PRIOR:
     params['APPLY_PRIOR'] = 'y'
+    if PRIOR_FILE.upper() == 'F160W':
+        params['PRIOR_FILE'] = f'templates/prior_F160W_TAO.dat'
+    if PRIOR_FILE.upper() == 'K':
+        params['PRIOR_FILE'] = f'templates/prior_K_TAO.dat'
+    if PRIOR_FILE.upper() == 'R':
+        params['PRIOR_FILE'] = f'templates/prior_R_extend.dat'
+    params['PRIOR_FILTER'] = int(tr.trans[f'f_{PRIOR_FILTER.lower()}'][1:])
 else:
     params['APPLY_PRIOR'] = 'n'
-if PRIOR_FILE.upper() == 'F160W':
-    params['PRIOR_FILE'] = f'templates/prior_F160W_TAO.dat'
-if PRIOR_FILE.upper() == 'K':
-    params['PRIOR_FILE'] = f'templates/prior_K_TAO.dat'
-if PRIOR_FILE.upper() == 'R':
-    params['PRIOR_FILE'] = f'templates/prior_R_extend.dat'
-params['PRIOR_FILTER'] = int(tr.trans[f'f_{PRIOR_FILTER.lower()}'][1:])
 params['PRIOR_ABZP'] = TARGET_ZP
 params['MW_EBV'] = 0.0
 params['CAT_HAS_EXTCORR'] = 'y'
