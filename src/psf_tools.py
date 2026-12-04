@@ -1012,7 +1012,7 @@ def renorm_psf(psfmodel, filt, fov=4.04, pixscl=0.04, dir_config=None):
     import scipy.interpolate
 
     ee_tab = get_ee(filt, dir_config)
-    intr = scipy.interpolate.interp1d(encircled['aper_radius'], encircled[filt],
+    intr = scipy.interpolate.interp1d(ee_tab['aper_radius'], ee_tab[filt],
                                       fill_value='extrapolate')
     encircled = intr(2.0)
 

@@ -465,7 +465,7 @@ def get_ee(filt, dir_config=None):
         print(f'{filt} is NOT a valid filter!')
         encircled = None
 
-    return encircled
+    return encircled, filt
 
 # Compute COG for PSF
 def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=None, norm_rad=1.0, dir_config=None):
@@ -476,7 +476,7 @@ def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=No
     radii *= pixel_scale
 
     if fix_extrapolation:
-        encircled = get_ee(filt, dir_config)
+        encircled, filt = get_ee(filt, dir_config)
 
         if encircled is None:
             raise
