@@ -105,8 +105,9 @@ def measure_curve_of_growth(image, position=None, radii=None, rnorm='auto', nrad
 
     # Calculate the centroid of the source in the image
     if type(position) is type(None):
-#        x0, y0 = centroid_2dg(image)
-         position = centroid_com(image)
+#       x0, y0 = centroid_2dg(image)
+        image[np.isnan(image)] = 1e-31  # centroid_com returns NaN if any pixel is NaN
+        position = centroid_com(image)
 
     if rnorm == 'auto': rnorm = image.shape[1]/2.0
     if rbg == 'auto': rbg = image.shape[1]/2.0
@@ -302,7 +303,7 @@ def get_filename(imagedir, filt, skyext=''):
 
 def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,2.,4.,7.5], range=[1.2,4], mag_lim = 24.0,
                threshold_min = -0.5, threshold_max = 10, threshold_mode=[-0.2,0.2], shift_lim=2, zp=28.9, instars=None,
-               showme=True, label='', outdir='./', plotdir='./'):
+               exclude_positions=None, showme=True, label='', outdir='./', plotdir='./'):
 
     filt=re.search('[Ff][0-9][0-9][0-9][a-z]*[-_]',filename).group()[:-1]
     print(filt)
@@ -318,6 +319,14 @@ def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,
     # print(peaks)
     peaks.rename_column('x_peak','x')
     peaks.rename_column('y_peak','y')
+
+    # drop peaks inside user-excluded boxes (e.g. a bright star that must never enter the stack)
+    if exclude_positions:
+        bad = np.zeros(len(peaks), dtype=bool)
+        for ex_x, ex_y, ex_hw in exclude_positions:  # 0-indexed px, px, box half-width in px
+            bad |= (np.abs(peaks['x'] - ex_x) < ex_hw) & (np.abs(peaks['y'] - ex_y) < ex_hw)
+        peaks = peaks[~bad]
+
     ra,dec = wcs.all_pix2world(peaks['x'], peaks['y'], 0)
     peaks['ra'] = ra
     peaks['dec'] = dec
@@ -409,6 +418,8 @@ def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,
 
         plt.subplot(232)
         ratio_median = np.nanmedian(r[ok])
+        if np.isnan(ratio_median):  # no star passed the cuts; keep the plot limits finite
+            ratio_median = 1
         plt.scatter(mags,r,10)
         plt.scatter(mags[~ok_shift],r[~ok_shift],10,label='bad shift',c='C2')
         plt.scatter(mags[ok],r[ok],10,label='ok',c='C1')
@@ -995,90 +1006,59 @@ def add_subplot_axes(ax,rect,axisbg='w'):
     subax.yaxis.set_tick_params(labelsize=y_labelsize)
     return subax
 
-from collections import defaultdict
-import yaml
 
+def renorm_psf(psfmodel, filt, fov=4.04, pixscl=0.04, dir_config=None):
+    from webb_tools import get_ee
+    import scipy.interpolate
 
-if 0:
-    X = np.linspace(0,1,500)
-    A = [1,2,5,10,20]
-    funcs = [np.arctan,np.sin,loglaplace(4).pdf,chi2(5).pdf]
+    ee_tab = get_ee(filt, dir_config)
+    intr = scipy.interpolate.interp1d(encircled['aper_radius'], encircled[filt],
+                                      fill_value='extrapolate')
+    encircled = intr(2.0)
 
-    plt.subplot(221)
-    for a in A:
-        plt.plot(X,np.arctan(a*X),label=str(a))
+    # filt = filt.upper()
 
-    labelLines(plt.gca().get_lines(),zorder=2.5)
-
-    plt.subplot(222)
-    for a in A:
-        plt.plot(X,np.sin(a*X),label=str(a))
-
-    labelLines(plt.gca().get_lines(),align=False,fontsize=14)
-
-    plt.subplot(223)
-    for a in A:
-        plt.plot(X,loglaplace(4).pdf(a*X),label=str(a))
-
-    xvals = [0.8,0.55,0.22,0.104,0.045]
-    labelLines(plt.gca().get_lines(),align=False,xvals=xvals,color='k')
-
-    plt.subplot(224)
-    for a in A:
-        plt.plot(X,chi2(5).pdf(a*X),label=str(a))
-
-    lines = plt.gca().get_lines()
-    l1=lines[-1]
-    labelLine(l1,0.6,label=r'$Re=${}'.format(l1.get_label()),ha='left',va='bottom',align = False)
-    labelLines(lines[:-1],align=False)
-
-    plt.show()
-
-def renorm_psf(psfmodel, filt, fov=4.04, pixscl=0.04):
-
-    filt = filt.upper()
-
-    # Encircled energy for WFC3 IR within 2" radius, ACS Optical, and UVIS from HST docs
-    encircled = {}
-    encircled['F200LPU'] = 0.985
-    encircled['F225WU'] = 0.993
-    encircled['F275WU'] = 0.984
-    encircled['F336WU'] = 0.9905
-    encircled['F350LPU'] = 0.98036
-    encircled['F390WU'] = 0.98865
-    encircled['F435W'] = 0.979
-    encircled['F475W'] = 0.979
-    encircled['F606W'] = 0.975
-    encircled['F625W'] = 0.974
-    encircled['F775W'] = 0.972
-    encircled['F814W'] = 0.972
-    encircled['F850LP'] = 0.970
-    encircled['F098M'] = 0.974
-    encircled['F105W'] = 0.973
-    encircled['F125W'] = 0.969
-    encircled['F140W'] = 0.967
-    encircled['F160W'] = 0.966
-    encircled['F070W'] = 0.992
-    encircled['F090W'] = 0.989
-    encircled['F115W'] = 0.987
-    encircled['F140M'] = 0.984
-    encircled['F150W2'] = 0.984
-    encircled['F150W'] = 0.983
-    encircled['F162M'] = 0.982
-    encircled['F182M'] = 0.980
-    encircled['F200W'] = 0.979
-    encircled['F210M'] = 0.978
-    encircled['F250M'] = 0.973
-    encircled['F277W'] = 0.971
-    encircled['F300M'] = 0.968
-    encircled['F335M'] = 0.964
-    encircled['F356W'] = 0.963
-    encircled['F360M'] = 0.962
-    encircled['F410M'] = 0.958
-    encircled['F430M'] = 0.956
-    encircled['F444W'] = 0.956
-    encircled['F460M'] = 0.953
-    encircled['F480M'] = 0.952          
+    # # Encircled energy for WFC3 IR within 2" radius, ACS Optical, and UVIS from HST docs
+    # encircled = {}
+    # encircled['F200LPU'] = 0.985
+    # encircled['F225WU'] = 0.993
+    # encircled['F275WU'] = 0.984
+    # encircled['F336WU'] = 0.9905
+    # encircled['F350LPU'] = 0.98036
+    # encircled['F390WU'] = 0.98865
+    # encircled['F435W'] = 0.979
+    # encircled['F475W'] = 0.979
+    # encircled['F606W'] = 0.975
+    # encircled['F625W'] = 0.974
+    # encircled['F775W'] = 0.972
+    # encircled['F814W'] = 0.972
+    # encircled['F850LP'] = 0.970
+    # encircled['F098M'] = 0.974
+    # encircled['F105W'] = 0.973
+    # encircled['F125W'] = 0.969
+    # encircled['F140W'] = 0.967
+    # encircled['F160W'] = 0.966
+    # encircled['F070W'] = 0.992
+    # encircled['F090W'] = 0.989
+    # encircled['F115W'] = 0.987
+    # encircled['F140M'] = 0.984
+    # encircled['F150W2'] = 0.984
+    # encircled['F150W'] = 0.983
+    # encircled['F162M'] = 0.982
+    # encircled['F182M'] = 0.980
+    # encircled['F200W'] = 0.979
+    # encircled['F210M'] = 0.978
+    # encircled['F250M'] = 0.973
+    # encircled['F277W'] = 0.971
+    # encircled['F300M'] = 0.968
+    # encircled['F335M'] = 0.964
+    # encircled['F356W'] = 0.963
+    # encircled['F360M'] = 0.962
+    # encircled['F410M'] = 0.958
+    # encircled['F430M'] = 0.956
+    # encircled['F444W'] = 0.956
+    # encircled['F460M'] = 0.953
+    # encircled['F480M'] = 0.952          
 
     # Normalize to correct for missing flux
     # Has to be done encircled! Ensquared were calibated to zero angle...
@@ -1088,9 +1068,11 @@ def renorm_psf(psfmodel, filt, fov=4.04, pixscl=0.04):
     center = [w/2., h/2.]
     dist_from_center = np.sqrt((X - center[0])**2 + (Y-center[1])**2)
     psfmodel /= np.sum(psfmodel[dist_from_center < r])
-    if filt in encircled:
-        psfmodel *= encircled[filt] # to get the missing flux accounted for
-    else:
-        print(f'WARNING -- I DO NOT HAVE ENCIRCLED ENERGY FOR {filt}! SKIPPING NORM.')
+    # if filt in encircled:
+    #     psfmodel *= encircled[filt] # to get the missing flux accounted for
+    # else:
+    #     print(f'WARNING -- I DO NOT HAVE ENCIRCLED ENERGY FOR {filt}! SKIPPING NORM.')
+
+    psfmodel *= encircled
 
     return psfmodel

@@ -9,7 +9,7 @@ import astropy.units as u
 from astropy.table import Table
 
 from config import DIR_CATALOGS, PHOT_APER, VERSION, PROJECT, BLEND_SHRINK_FACTOR, \
-                   PIXEL_SCALE, DETECTION_GROUPS
+                   PIXEL_SCALE, DETECTION_GROUPS, KRON_MASKBLENDS
 
 DET_NICKNAME =  sys.argv[2]
 KERNEL = sys.argv[3]
@@ -31,8 +31,11 @@ shrink_factor = BLEND_SHRINK_FACTOR
 for aper in np.sort(PHOT_APER):
     straper = f'{aper:2.2f}'.replace('.', '')
     RELEASE = Table.read(os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_D{straper}_CATALOG.fits"))
-    is_blended = RELEASE['flag_kron'] != 0 # blended, or some other detection issue. Don't trust it.
-    iso_aper = np.sqrt(RELEASE['iso_area'] / np.pi) * 2. #2.
+    if KRON_MASKBLENDS:
+        is_blended = RELEASE['flag_kron'] != 0 # blended, or some other detection issue. Don't trust it.
+    else:
+        is_blended = RELEASE['flag_deblend'] != 0 # blended, or some other detection issue. Don't trust it.
+    iso_aper = np.sqrt(RELEASE['iso_area'] / np.pi) * 2.
     use_phot = RELEASE['use_phot'] == 1
     use_aper[(iso_aper > aper) & (use_phot) & (~is_blended)] = aper 
     use_aper[((iso_aper/shrink_factor) > (aper)) & (use_phot) & is_blended] = aper
@@ -58,7 +61,8 @@ for col in RELEASE.colnames:
 RELEASE.meta['APER_DIAM'] = 'ADAPTIVE'
 RELEASE.meta['SHRINK_FACTOR'] = str(BLEND_SHRINK_FACTOR)
 
-RELEASE.write(os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_SUPER_CATALOG.fits"), overwrite=True)
+RELEASE.write(os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_SUPER_CATALOG.fits"), 
+              overwrite=True, serialize_method='data_mask')
     
 
 from regions import EllipseSkyRegion, Regions, CircleSkyRegion
@@ -154,6 +158,7 @@ for coord, obj in zip(detcoords, RELEASE):
     if obj['flag_star'] == 1:
         regs.append(CircleSkyRegion(coord, 0.32/2.*u.arcsec, meta={'text':objid}))
         
-# regs = np.array(regs)
-bigreg = Regions(regs)
-bigreg.write(os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_STARS_OBJECTS.reg"), overwrite=True, format='ds9')
+if len(regs) != 0:
+    # regs = np.array(regs)
+    bigreg = Regions(regs)
+    bigreg.write(os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_STARS_OBJECTS.reg"), overwrite=True, format='ds9')

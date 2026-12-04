@@ -1,4 +1,7 @@
 import os, sys, glob
+import multiprocessing
+if __name__ == '__main__':
+    multiprocessing.set_start_method('fork')
 import numpy as np
 import matplotlib.pyplot as plt
 from astropy.table import Table
@@ -7,7 +10,11 @@ import eazy
 import eazy.utils
 import eazy.photoz
 import eazy.hdf5
+from eazy.param import TranslateFile
 print(eazy.__version__)
+
+# Fetch the eazy-photoz data (templates, filters) if they are not already installed
+eazy.fetch_eazy_photoz()
 
 # Symlink templates & filters from the eazy-code repository
 envpath = os.getenv('EAZYCODE')
@@ -44,12 +51,18 @@ from config import DIR_CATALOGS, DETECTION_GROUPS, TRANSLATE_FNAME, TARGET_ZP, \
                    EAZY_FLOOR, COVERAGE_USE, COV_NAME, COV_SEL_EAZY, \
                    SN_LIM_EAZY, SN_FILT_EAZY, COVERAGE2_USE, COV2_NAME, COV2_SEL_EAZY, \
                    NBANDS_USE, NBANDS_NAME, NBANDS_SEL_EAZY, NBANDS_NLIM_EAZY, \
-                   NBANDS2_USE, NBANDS2_NAME, NBANDS2_SEL_EAZY, NBANDS2_NLIM_EAZY
+                   NBANDS2_USE, NBANDS2_NAME, NBANDS2_SEL_EAZY, NBANDS2_NLIM_EAZY, \
+                   MAG_PRIOR, PRIOR_FILE, PRIOR_FILTER
+try:
+    from config import ITERATE_ZP_LIKE_GABE
+except ImportError:
+    ITERATE_ZP_LIKE_GABE = False
 
 DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
 
 translate_file = os.path.join(DIR_CONFIG, TRANSLATE_FNAME)
+tr = TranslateFile(translate_file)
 
 params = {}
 
@@ -62,8 +75,10 @@ else:
     nickname = 'SUPER'
 
 is_zpiter = ''
-if ITERATE_ZP:
+if ITERATE_ZP | ITERATE_ZP_LIKE_GABE:
     is_zpiter = 'zpiter_'
+
+if ITERATE_ZP_LIKE_GABE: ITERATE_ZP = False
 
 catalog_path = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_CATALOG.fits")
 if EAZY_FLOOR: 
@@ -74,8 +89,8 @@ if EAZY_FLOOR:
         if 'f_' in col:
             SN_mask = (catalog[col]/catalog[col.replace('f_','e_')]) > 20
             catalog[col.replace('f_','e_')][SN_mask] = catalog[col][SN_mask]/20
-    catalog_path=catalog_path.replace('.fits','.ezinput.fits')
-    catalog.write(catalog_path,overwrite=True)
+    catalog_path = catalog_path.replace('.fits', '.ezinput.fits')
+    catalog.write(catalog_path, overwrite=True)
     params['SYS_ERR'] = 0
 
 else: params['SYS_ERR'] = 0.05
@@ -85,7 +100,17 @@ params['CATALOG_FILE'] = catalog_path
 params['MAIN_OUTPUT_FILE'] = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG.{TEMPLATES}.eazypy")
 zout_name = os.path.join(FULLDIR_CATALOGS, f'{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.zout.fits')
 
-params['APPLY_PRIOR'] = 'n'
+if MAG_PRIOR:
+    params['APPLY_PRIOR'] = 'y'
+else:
+    params['APPLY_PRIOR'] = 'n'
+if PRIOR_FILE.upper() == 'F160W':
+    params['PRIOR_FILE'] = f'templates/prior_F160W_TAO.dat'
+if PRIOR_FILE.upper() == 'K':
+    params['PRIOR_FILE'] = f'templates/prior_K_TAO.dat'
+if PRIOR_FILE.upper() == 'R':
+    params['PRIOR_FILE'] = f'templates/prior_R_extend.dat'
+params['PRIOR_FILTER'] = int(tr.trans[f'f_{PRIOR_FILTER.lower()}'][1:])
 params['PRIOR_ABZP'] = TARGET_ZP
 params['MW_EBV'] = 0.0
 params['CAT_HAS_EXTCORR'] = 'y'
@@ -135,6 +160,7 @@ if OVERWRITE or not os.path.exists(zout_name):
     NBIN = np.minimum(ez.NOBJ//100, 180)
 
     ez.cat = ez.cat.filled(-99)
+    # ez.cat = Table(ez.cat, masked=False)
 
     ez.param.params['VERBOSITY'] = 1.
 
@@ -150,14 +176,48 @@ if OVERWRITE or not os.path.exists(zout_name):
                                     save_templates=False, error_residuals=(iter > 0),
                                     NBIN=NBIN, get_spatial_offset=False)
 
+    if ITERATE_ZP_LIKE_GABE:
+        # bright-source bspline residual iteration (G. Brammer's recipe); reference filter is MATCH_BAND
+        bright = (TARGET_ZP - 2.5*np.log10(ez.cat[f'f_{MATCH_BAND}']) ) < 26
+        bright &= ez.cat['use_phot'] == 1
+        ref_filter = ez.f_numbers[list(ez.flux_columns).index(f'f_{MATCH_BAND}')]
+        zp_iter = 0
+        ez.fit_catalog(n_proc=8, selection=bright)
+
+        while zp_iter < 3:
+            zp_iter += 1
+
+            _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=True, selection=bright,
+                            update_templates=False)
+            ez.fit_at_zbest()
+
+            #spatial zeropoints
+            if (zp_iter > 1):
+                ez.spatial_statistics(apply=True, close=False, cmap='cubehelix', nbin=(25, 25),
+                                        catalog_mask=bright, save_results=False)
+
+            print('# ix filt f_number zp')
+            print(f'# iter {zp_iter}')
+            for i in np.argsort(ez.lc):
+                print(f"{i:2} {ez.flux_columns[i].split('_')[0]:12} {ez.f_numbers[i]:3} {ez.zp[i]:.3f}")
+
+            _ = ez.fit_catalog(n_proc=8, selection=bright)
+
+            _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=False, selection=bright,
+                            update_templates=False)
+
+            _.savefig(f"{ez.param['MAIN_OUTPUT_FILE']}.residuals.{zp_iter:03d}.png")
+
     # Turn off error corrections derived above
     # ez.efnu = ez.efnu_orig
     ez.set_sys_err(positive=True)
+    if MAG_PRIOR:
+        ez.set_prior(verbose=True)
 
     # Full catalog
     sample = ez.idx # all
 
-    ez.fit_parallel(sample, n_proc=8, prior=False, beta_prior=False)
+    ez.fit_parallel(sample, n_proc=8, prior=MAG_PRIOR, beta_prior=False)
 
     comp_sel = ez.cat['use_phot']==1
     if COVERAGE_USE and COV_SEL_EAZY:
@@ -173,7 +233,8 @@ if OVERWRITE or not os.path.exists(zout_name):
     else:
         comp_sel &= (ez.cat[f'faper_{SN_FILT_EAZY.upper()}']/ez.cat[f'eaper_{SN_FILT_EAZY.upper()}']) > SN_LIM_EAZY
 
-    ez.zphot_zspec(include_errors=False, zmax=10.5, selection=comp_sel, title=PROJECT.upper())
+    ez.zphot_zspec(include_errors=False, zmax=np.nanmax(ez.cat['z_spec'])+1e-16, 
+                   selection=comp_sel, title=PROJECT.upper())
     fig = plt.gcf()
     fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.photoz-specz.pdf'))
 
@@ -183,6 +244,7 @@ else:
           'if this is not the desired effect.')
 
     pcat = Table.read(catalog_path).filled(-99)
+    # pcat = Table(Table.read(catalog_path), masked=False)
     ezcat = Table.read(zout_name).filled(-99)
     zbest = ezcat['z_phot']
     ZSPEC = ezcat['z_spec']
@@ -204,13 +266,15 @@ else:
     fig = eazy.utils.zphot_zspec(zbest, ZSPEC, 
                         zlimits=None, title=PROJECT.upper(),
                         selection=selection, min_zphot=0.02, 
-                        zmin=0, zmax=10.5)
+                        zmin=0, zmax=np.nanmax(pcat['z_spec'])+1e-16)
     fig = plt.gcf()
     fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.photoz-specz.pdf'))
+    del pcat
+    del ezcat
     sys.exit()
 
 zout, hdu = ez.standard_output(rf_pad_width=0.5, rf_max_err=2, n_proc=2,
-                               prior=False, beta_prior=False,
+                               prior=MAG_PRIOR, beta_prior=False,
                                UBVJ=UBVJ_FILTERS, 
                                extra_rf_filters = RF_FILTERS)
 
@@ -288,7 +352,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
 
         test_ls.append(test[sanity, i])
 
-    axt.boxplot(test_ls, vert=True, positions=ez.pivot*1e-4, widths=0.1, labels=FILTERS, flierprops={'marker':'.', 'markersize':2, 'alpha':0.1})
+    axt.boxplot(test_ls, vert=True, positions=ez.pivot*1e-4, widths=0.1, tick_labels=FILTERS, flierprops={'marker':'.', 'markersize':2, 'alpha':0.1})
     axt.set(xlim=(0.05, 5))
     ax.set(xlim=(0.1, 5), xlabel='Observed Wavelength ($\\mu$m)', ylabel=ylabel)
 

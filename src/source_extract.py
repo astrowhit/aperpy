@@ -7,8 +7,8 @@ import astropy.units as u
 import sep
 import os, sys, glob
 from astropy.convolution import Gaussian2DKernel, Tophat2DKernel
-from regions import EllipseSkyRegion, Regions, CircleSkyRegion
-from webb_tools import empty_apertures, compute_isofluxes, find_friends, crossmatch
+from regions import EllipseSkyRegion, Regions
+from webb_tools import empty_apertures, fit_apercurve, compute_isofluxes, find_friends, crossmatch
 import gc
 
 import sys
@@ -18,11 +18,19 @@ sys.path.insert(0, PATH_CONFIG)
 from config import TARGET_ZP, PHOT_APER, PHOT_AUTOPARAMS, PHOT_FLUXRADIUS, DETECTION_PARAMS, SKYEXT,\
         DIR_IMAGES, PHOT_ZP, FILTERS, DIR_OUTPUT, DIR_CATALOGS, IS_COMPRESSED, PIXEL_SCALE, PHOT_KRONPARAM,\
         USE_COMBINED_KRON_IMAGE, KRON_COMBINED_BANDS, KRON_ZPT, PHOT_EMPTYAPER_DIAMS, USE_EXPTIME, DETECTION_GROUPS,\
-        OVERWRITE, ID_FLOOR, XCAT_FILENAMES_MAIN, XCAT_NAME_MAIN, XCAT_RAD_MAIN, FLAG_CLEANED
+        OVERWRITE, ID_FLOOR, XCAT_FILENAMES_MAIN, XCAT_NAME_MAIN, XCAT_RAD_MAIN, FLAG_CLEANED, \
+        KRON_SUBAPER_MAX, KRON_MASKBLENDS, GROW_SEGMAP
 
 # MAIN PARAMETERS
 DET_NICKNAME = sys.argv[2]
 KERNEL = sys.argv[3]
+
+def find_one(pattern):
+    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu)
+    hits = glob.glob(pattern)
+    if len(hits) != 1:
+        sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
+    return hits[0]
 
 DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
@@ -175,6 +183,7 @@ except:
         pass
     else:
         print('XCAT_FILENAMES_MAIN must be a dict or None, see config')
+        raise
 
 if XCAT_FILENAMES_MAIN is None and ID_FLOOR <= 0:
     os.rename(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME_ORIG), 
@@ -210,19 +219,25 @@ else:
     mapping.write(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_NEW_ID_MAPPING.txt'),
                   overwrite=True, format='ascii')
 
-    label_mapping = {id_o:id_n for id_o,id_n in zip(idlist_init, new_labels)}
-    label_mapping[0] = 0
+    # label_mapping = {id_o:id_n for id_o,id_n in zip(idlist_init, new_labels)}
+    # label_mapping[0] = 0
 
-    segmap_new = np.vectorize(label_mapping.get)(segmap)
-    segmap = np.copy(segmap_new).astype(np.int32)
-    del segmap_new
+    # segmap_new = np.vectorize(label_mapping.get)(segmap)
+    # segmap = np.copy(segmap_new).astype(np.int32)
+    # del segmap_new
+
+    # relabel through a lookup array: old IDs are 1..N and 0 is sky, so lut[segmap] is exact
+    # (np.vectorize over a dict took hours on a 1e8-pixel segmap)
+    lut = np.zeros(int(np.max(idlist_init)) + 1, dtype=np.int32)
+    lut[idlist_init] = new_labels
+    segmap = lut[segmap]
     gc.collect()
 
     hdul['SEGMAP'].data = segmap
     hdul.writeto(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME), overwrite=True)
 
 print('CONSTRUCTING ASSOCIATION TABLE OF NEIGHBORS...')
-friends = find_friends(segmap)
+friends = find_friends(segmap, grow=GROW_SEGMAP)
 import pickle
 with open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_friends.pickle'), 'wb') as handle:
     pickle.dump(friends, handle, protocol=pickle.HIGHEST_PROTOCOL)
@@ -249,13 +264,11 @@ del deterr
 # WRITE OUT
 print(f'DONE. Writing out detection-only catalog.')
 DETCATALOG_NAME = f'{DET_NICKNAME}_DET_CATALOG.fits'
-if IS_COMPRESSED:
-    DETCATALOG_NAME += '.gz'
 catalog.write(os.path.join(FULLDIR_CATALOGS, DETCATALOG_NAME), overwrite=True)
 del catalog
 
 if FILTERS is None:
-   sys.exit()
+    sys.exit()
 
 PATH_KRONSCI = None
 if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
@@ -280,13 +293,13 @@ if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
         for PHOT_NICKNAME in KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]]:
             ext=f'_{KERNEL}-matched'
             dir_weight = DIR_OUTPUT
-            PHOTSCI_NAME = f'*{PHOT_NICKNAME}*_sci{SKYEXT}{ext}.fits'
-            PHOTWHT_NAME = f'*{PHOT_NICKNAME}*_wht{ext}.fits'
+            PHOTSCI_NAME = f'*_{PHOT_NICKNAME}_*sci{SKYEXT}{ext}.fits'
+            PHOTWHT_NAME = f'*_{PHOT_NICKNAME}_*wht{ext}.fits'
             if IS_COMPRESSED:
                 PHOTSCI_NAME += '.gz'
                 PHOTWHT_NAME += '.gz'
-            science_fnames[PHOT_NICKNAME] = glob.glob(os.path.join(DIR_OUTPUT, PHOTSCI_NAME))[0]
-            weight_fnames[PHOT_NICKNAME] = glob.glob(os.path.join(DIR_OUTPUT, PHOTWHT_NAME))[0]
+            science_fnames[PHOT_NICKNAME] = find_one(os.path.join(DIR_OUTPUT, PHOTSCI_NAME))
+            weight_fnames[PHOT_NICKNAME] = find_one(os.path.join(DIR_OUTPUT, PHOTWHT_NAME))
 
         print(science_fnames)
 
@@ -315,6 +328,10 @@ if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
     # else:
     KRON_MATCH_BAND = 'KRON'
     USE_FILTERS = [KRON_MATCH_BAND, ] + list(FILTERS)
+
+USE_APERS = PHOT_APER
+if (KRON_SUBAPER_MAX is not None) & (KRON_MASKBLENDS):
+    USE_APERS.append(KRON_SUBAPER_MAX)
 
 
 for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
@@ -368,13 +385,13 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
            
 
             print(dir_images)
-            PHOTSCI_NAME = f'*{PHOT_NICKNAME}*_sci{skyext}{ext}.fits*'
-            PHOTWHT_NAME = f'*{PHOT_NICKNAME}*_wht{ext}.fits*'
+            PHOTSCI_NAME = f'*_{PHOT_NICKNAME}_*sci{skyext}{ext}.fits*'
+            PHOTWHT_NAME = f'*_{PHOT_NICKNAME}_*wht{ext}.fits*'
 
             print(PHOTSCI_NAME)
-            PATH_PHOTSCI = glob.glob(os.path.join(dir_images, PHOTSCI_NAME))[0]
+            PATH_PHOTSCI = find_one(os.path.join(dir_images, PHOTSCI_NAME))
             PATH_PHOTHEAD = PATH_PHOTSCI
-            PATH_PHOTWHT = glob.glob(os.path.join(dir_weight, PHOTWHT_NAME))[0]
+            PATH_PHOTWHT = find_one(os.path.join(dir_weight, PHOTWHT_NAME))
             PATH_PHOTMASK = 'None'
 
             PHOT_ZPT = PHOT_ZP[PHOT_NICKNAME.lower()] #calc_zpt(PHOT_NICKNAME)
@@ -398,8 +415,8 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
                 photmask[photmask_user] = 1.
 
             if USE_EXPTIME:
-                PHOTEXP_NAME = f'*{PHOT_NICKNAME}*_exp.fits*'
-                PATH_PHOTEXP = glob.glob(os.path.join(DIR_IMAGES, PHOTEXP_NAME))[0]
+                PHOTEXP_NAME = f'*_{PHOT_NICKNAME}_*exp.fits*'
+                PATH_PHOTEXP = find_one(os.path.join(DIR_IMAGES, PHOTEXP_NAME))
                 photexp = fits.getdata(PATH_PHOTEXP)
 
             phothead = fits.getheader(PATH_PHOTHEAD, 0)
@@ -439,15 +456,16 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
         # Compute isophotal fluxes based on segmentation
         # if use_kernel == KERNEL:
         print(f"{PHOT_NICKNAME} :: MEASURING PHOTOMETRY in isophotal segments...")
-        isofluxes = compute_isofluxes(segmap.ravel().astype(np.int32),
-                                      photsci.ravel().astype(np.float32))
-        isoerrors = compute_isofluxes(segmap.ravel().astype(np.int32), 
-                                      (photerr**2).ravel().astype(np.float32))
-        catalog[f'FLUX_ISO'] = isofluxes * conv_flux(PHOT_ZPT)
-        catalog[f'FLUXERR_ISO'] = np.sqrt(isoerrors) * conv_flux(PHOT_ZPT)
+        isoids, isofluxes = compute_isofluxes(segmap.ravel().astype(np.int32), photsci.ravel())
+        assert np.array_equal(isoids, catalog['ID']), 'Catalog IDs do not match the segmentation map!'
+        catalog['FLUX_ISO'] = isofluxes * conv_flux(PHOT_ZPT)
+
+        isoids, isoerrors = compute_isofluxes(segmap.ravel(), (photerr**2).ravel())
+        assert np.array_equal(isoids, catalog['ID']), 'Catalog IDs do not match the segmentation map!'
+        catalog['FLUXERR_ISO'] = np.sqrt(isoerrors) * conv_flux(PHOT_ZPT)
 
         # Hack the x,y coords
-        xphot,yphot = photwcs.wcs_world2pix(catalog['RA'], catalog['DEC'],1)
+        xphot, yphot = photwcs.wcs_world2pix(catalog['RA'], catalog['DEC'], 0)
         flag_aperdict = {}
 
         # Compute Kron, flux radii with and without segmap masking
@@ -456,7 +474,7 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
             sep_fluxes = {}
 
              # APERTURE PHOTOMETRY -- NOTE: we DO apply masking here
-            for diam in PHOT_APER:
+            for diam in USE_APERS:
                 rad = diam / 2. / pixel_scale
                 print(f"{PHOT_NICKNAME} :: MEASURING{ext.replace('_',' ').upper()} PHOTOMETRY in {diam:2.2f}\" apertures... ({2*rad:2.1f} px)")
                 flux, fluxerr, flag = sep.sum_circle(photsci, xphot, yphot,
@@ -484,6 +502,8 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
 
                 flux[bad] = np.nan
                 fluxerr[bad] = np.nan
+                # flux = np.ma.array(flux, mask=bad, fill_value=np.nan)
+                # fluxerr = np.ma.array(fluxerr, mask=bad, fill_value=np.nan)
 
                 sep_fluxes[diam] = (flux, fluxerr, flag)
 
@@ -493,6 +513,10 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
 
                 catalog[f'FLUX_APER{diam}{ext}'] = flux * conv_flux(PHOT_ZPT)
                 catalog[f'FLUXERR_APER{diam}{ext}'] = fluxerr * conv_flux(PHOT_ZPT)
+                # catalog[f'FLUX_APER{diam}{ext}'] = MaskedColumn(flux * conv_flux(PHOT_ZPT),
+                #                                                 mask=bad, fill_value=np.nan)
+                # catalog[f'FLUXERR_APER{diam}{ext}'] = MaskedColumn(fluxerr * conv_flux(PHOT_ZPT),
+                #                                                    mask=bad, fill_value=np.nan)
                 # catalog[f'MAG_APER{diam}'] = PHOT_ZPT - 2.5*np.log10(flux)
                 # catalog[f'MAGERR_APER{diam}'] = 2.5 / np.log(10) / ( flux / fluxerr )
                 catalog[f'FLAG_APER{diam}{ext}'] = flag
@@ -528,6 +552,8 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
 
                 flux[bad] = np.nan
                 fluxerr[bad] = np.nan
+                # flux = np.ma.array(flux, mask=bad, fill_value=np.nan)
+                # fluxerr = np.ma.array(fluxerr, mask=bad, fill_value=np.nan)
 
                 flag |= krflag  # combine flags into 'flag'
 
@@ -535,6 +561,10 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
 
                 catalog[f'FLUX_AUTO{ext}'] = flux * conv_flux(PHOT_ZPT)
                 catalog[f'FLUXERR_AUTO{ext}'] = fluxerr * conv_flux(PHOT_ZPT)
+                # catalog[f'FLUX_AUTO{ext}'] = MaskedColumn(flux * conv_flux(PHOT_ZPT),
+                #                                           mask=bad, fill_value=np.nan)
+                # catalog[f'FLUXERR_AUTO{ext}'] = MaskedColumn(fluxerr * conv_flux(PHOT_ZPT),
+                #                                              mask=bad, fill_value=np.nan)
                 # catalog[f'MAG_AUTO{ext}'] = PHOT_ZPT - 2.5*np.log10(flux)
                 # catalog[f'MAGERR_AUTO{ext}'] = 2.5 / np.log(10) / ( flux / fluxerr )
                 catalog[f'KRON_RADIUS{ext}'] = kronrad
@@ -576,21 +606,35 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
 
         srcmeanwht[srcmeanwht<=0.] = np.nan
         srcmedwht[srcmedwht<=0.] = np.nan
-
-        catalog['SRC_MEDWHT'] = srcmedwht
-        catalog['SRC_MEANWHT'] = srcmeanwht
+        # srcmeanwht = np.ma.array(srcmeanwht, mask=srcmeanwht<=0., 
+        #                          fill_value=np.nan)
+        # srcmedwht = np.ma.array(srcmedwht, mask=srcmedwht<=0., 
+        #                          fill_value=np.nan)
+        # catalog['SRC_MEDWHT'] = MaskedColumn(srcmedwht, mask=srcmeanwht<=0.,
+        #                                      fill_value=np.nan)
+        # catalog['SRC_MEANWHT'] = MaskedColumn(srcmeanwht, mask=srcmedwht<=0.,
+        #                                       fill_value=np.nan)
+        catalog['SRC_MEDWHT'] = srcmeanwht
+        catalog['SRC_MEANWHT'] = srcmedwht
         catalog['MED_WHT'] = np.nanmedian(photwht_corr[photwht_corr>0])
         catalog['MAX_WHT'] = np.nanpercentile(photwht_corr[photwht_corr>0], 99)
 
         if PHOT_NICKNAME != KRON_MATCH_BAND and USE_EXPTIME:
             srcmeanexp[srcmeanexp<=0.] = np.nan
             srcmedexp[srcmedexp<=0.] = np.nan
+            # srcmeanexp = np.ma.array(srcmeanexp, mask=srcmeanexp<=0., 
+            #                      fill_value=np.nan)
+            # srcmedexp = np.ma.array(srcmedexp, mask=srcmedexp<=0., 
+            #                         fill_value=np.nan)
+            # catalog['SRC_MEDEXP'] = MaskedColumn(srcmedexp, mask=srcmeanexp<=0.,
+            #                                      fill_value=np.nan)
+            # catalog['SRC_MEANEXP'] = MaskedColumn(srcmeanexp, mask=srcmedexp<=0.,
+            #                                       fill_value=np.nan)
             catalog['SRC_MEDEXP'] = srcmedexp
             catalog['SRC_MEANEXP'] = srcmeanexp
-            
 
         # COMPUTE EMPTY APERTURE ERRORS + SAVE TO MASTER FILE
-        empty_aper = list(PHOT_APER)+list(PHOT_EMPTYAPER_DIAMS)
+        empty_aper = list(USE_APERS)+list(PHOT_EMPTYAPER_DIAMS)
         empty_aper = np.sort(empty_aper)
         plotname = os.path.join(FULLDIR_CATALOGS, f'figures/{PHOT_NICKNAME}_K{use_kernel}_emptyaper.pdf')
         noise_equal = photsci * np.sqrt(photwht)
@@ -603,12 +647,18 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
 
         # WRITE OUT
         print(f'DONE. Writing out {PHOT_NICKNAME}-K{use_kernel} catalog.')
-        catalog.write(photcatalog_name, overwrite=True)
+        catalog.write(photcatalog_name, overwrite=True, serialize_method='data_mask')
         del catalog
 
         if use_kernel==KERNEL:
             stats = empty_apertures(noise_equal, photwht, segmap, N=int(1e4), pixscl=PIXEL_SCALE,
                                     aper=empty_aper, plotname=plotname)
+            
+            plotname = os.path.join(FULLDIR_CATALOGS, f'figures/aper_{PHOT_NICKNAME}_nmad.pdf')
+            p, pcov, sigma1 = fit_apercurve(stats, plotname=plotname, stat_type=['fit_std'], pixelscale=PIXEL_SCALE)
+            alpha, beta = p['fit_std']
+            sig1 = sigma1['fit_std']
+            stats['apercurve'] = {'alpha': alpha, 'beta': beta, 'sigma1': sig1}
 
             stats_name = os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_{PHOT_NICKNAME.lower()}_emptyaper_stats.npy')
             # if ind==0 and use_kernel=='None':

@@ -15,8 +15,8 @@ DETECTION_PARAMS = dict(
     thresh =  1.2,
     minarea = 3,
     kernelfwhm = 3.5,
-    deblend_nthresh = 32,
-    deblend_cont = 0.0001,
+    deblend_nthresh = 64,
+    deblend_cont = 0.00001,
     clean_param = 1.0,
     clean = False,
     )
@@ -25,8 +25,9 @@ PHOT_APER = [0.2, 0.32, 0.48, 0.7, 1.0, 1.4] # diameter in arcsec
 PHOT_AUTOPARAMS = 2.5, 1.0 # Kron-scaling radius, minimum kron factor
 PHOT_FLUXRADIUS = 0.5, 0.6 # FLUX_RADIUS at 50% and 60% of flux (always keep 0.5!)
 PHOT_KRONPARAM = 6.0 # SE hardcodes this as 6.0
-PHOT_USEMASK = True # masks out neighbors when measuring kron, auto fluxes, and flux radius (not circ apers)
+PHOT_USEMASK = True # masks out neighbors when measuring kron, auto fluxes, and flux radius (yes circ apers?)
 FLAG_CLEANED = True # flag sources that would be cleaned by SEP
+USE_CLEANED = True # remove flag_clean=1 sources from use_phot
 
 PIXEL_SCALE = 0.04 # arcsec / px
 APPLY_MWDUST = 'MEDIAN'
@@ -34,17 +35,19 @@ USE_FFT_CONV = True
 
 PHOT_EMPTYAPER_DIAMS = np.linspace(0.16, 1.4, 30)
 
+GROW_SEGMAP = True # grow segmap to more aggressively flag blends
 BLEND_SHRINK_FACTOR = 1.2 # factor by which the isophotal areas are shrunk for assigning apertures to blends
 
 SCI_APER = 0.32 # set to the aperture size you expect to use most
 MAKE_SCIREADY_ALL = True # make aperture corrected catalogs for all apertures
 
 ### DIRECTORIES
-PROJECT = 'MINERVA-COSMOS'
+PROJECT = 'MINERVA-UDS'
 SURVEY = PROJECT.split('-')[0]
 FIELD = PROJECT.split('-')[1]
 REDUCTION = 'grizli'
-VERSION = 'n2.0_v1.1'
+VERSION = 'test2'
+XCAT_VERSION = 'n3.0_v1.3'
 DRIVE = f'/Volumes/SanDisk3/{SURVEY}/'
 WORKING_DIR = f'{DRIVE}{FIELD}/{VERSION}'
 DIR_IMAGES = os.path.join(WORKING_DIR, 'external/')
@@ -59,9 +62,15 @@ USE_EXPTIME = True # use exposure time maps to get median exposure time for each
 
 BORROW_HEADER_FILE = glob.glob(DIR_IMAGES+'*f444w*sci.fits*')[0]
 
-PATH_SW_ENERGY = APERPY+'config/Encircled_Energy_SW_ETCv2.txt'
-PATH_LW_ENERGY = APERPY+'config/Encircled_Energy_LW_ETCv2.txt'
-PATH_HST_ENERGY = APERPY+'config/Encircled_Energy_HST_ETCv2.txt'
+PATH_SW_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_SW_ETCv2.txt')
+PATH_LW_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_LW_ETCv2.txt')
+PATH_HST_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_HST_ETCv2.txt')
+PATH_WFC_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_WFC3_ETCv2.txt')
+PATH_ACS_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_ACS_ETCv2.txt')
+# UVIS filters have suffix U, e.g. F275WU
+PATH_UVIS_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_UVIS_ETCv2.txt')
+# NIRISS can now be run alongside NIRCam; NIRISS filters have suffix N, e.g. F158MN
+PATH_NIRISS_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_NIRISS_ETCv2.txt')
 
 SKYEXT = ''
 BLOCK_WHT_REPLACE = ('sci', 'wht')
@@ -86,24 +95,28 @@ BLOCK_SIZE = 4 # pixels
 BACKPARAMS = dict(bw=128, bh=128, fw=3, fh=3, maskthresh=1, fthresh=0.)
 BACKTYPE = 'var'
 
-FILTERS_UVIS = ['F336WU']
-FILTERS_ACS = ['F435W','F475W','F606W','F814W','F850LP']
-FILTERS_WFC = ['F098M','F105W','F110W','F125W','F140W','F160W']
+FILTERS_UVIS = []
+FILTERS_ACS = ['F435W','F606W','F775W','F814W','F850LP']
+FILTERS_WFC = ['F098M','F105W','F125W','F140W','F160W']
 HST_FILTERS = FILTERS_UVIS + FILTERS_ACS + FILTERS_WFC
 
-SW_FILTERS = ['F070W','F090W','F115W','F140M','F150W','F162M','F182M','F200W','F210M']
+SW_FILTERS = ['F090W','F115W','F140M','F150W','F162M','F182M','F200W','F210M']
 LW_FILTERS = ['F250M','F277W','F300M','F335M','F356W','F360M','F410M','F430M',
               'F444W','F460M','F480M']
+FILTERS_NIRISS = []
 
-WEBB_FILTERS = SW_FILTERS + LW_FILTERS
+WEBB_FILTERS = SW_FILTERS + LW_FILTERS + FILTERS_NIRISS
 
 FILTERS = HST_FILTERS + WEBB_FILTERS
 FILTERS = [filt.lower() for filt in FILTERS]
 
 ### DETECTION COADD # use '-' in nicknames, NOT '_'
-DETECTION_GROUPS = {'ACS+WEBB':{},'LW':{}}
+DETECTION_GROUPS = {
+                    'ACS+WEBB':{},
+                    'LW':{}
+                    }
 
-CHI_MEAN_FILTS = [filt for filt in FILTERS if filt.upper() not in FILTERS_UVIS+FILTERS_WFC]
+CHI_MEAN_FILTS = [filt for filt in FILTERS if filt.upper() not in FILTERS_WFC]
 
 DETECTION_GROUPS['ACS+WEBB']['filters'] = tuple(CHI_MEAN_FILTS)
 DETECTION_GROUPS['ACS+WEBB']['method'] = 'chi-mean'
@@ -117,7 +130,8 @@ KRON_COMBINED_BANDS = {}
 KRON_COMBINED_BANDS['ACS+WEBB'] = tuple(CHI_MEAN_FILTS)
 KRON_COMBINED_BANDS['LW'] = ('f277w', 'f356w', 'f444w')
 KRON_ZPT = 28.9 # I hope it's the same as all of your combined mosaics!
-KRON_MASKBLENDS = False # if True, mask large Kron radii for blended sources 
+KRON_MASKBLENDS = True # if True, mask large Kron radii for blended sources
+KRON_SUBAPER_MAX = 2.0 # aperture to substitute for sources with unreliable Kron when color aper is 1.4"
 
 DETECTION_NICKNAMES = []
 for nickname in DETECTION_GROUPS:
@@ -127,18 +141,19 @@ for nickname in DETECTION_GROUPS:
     else:
         DETECTION_NICKNAMES.append(nickname)
 
-
 DETECTION_IMAGES = OrderedDict()
 for group in DETECTION_GROUPS:
     for filt in DETECTION_GROUPS[group]['filters']:
         path = glob.glob(f'{DIR_IMAGES}*{filt}*sci.fits*')[0]
         DETECTION_IMAGES[filt] = path
 
-ID_FLOOR = 2000000 # value to add to all IDs
+ID_FLOOR = 1000000 # value to add to all IDs
 # zero if you want to leave them untouched, will not work with XCAT below
 ### CROSSMATCH to old ID versions
-XCAT_FILENAMES_MAIN = {'ACS+WEBB': f'{DRIVE}/{FIELD}/n2.0_v1.1/catalogs/ACS+WEBB_chi-mean/f444w/MINERVA-COSMOS_n2.0_v1.1_ACS+WEBB_Kf444w_SUPER_CATALOG.fits',
-                       'LW': f'{DRIVE}/{FIELD}/n2.0_v1.1/catalogs/LW_f277w-f356w-f444w_noise-equal/f444w/MINERVA-COSMOS_n2.0_v1.1_LW_Kf444w_SUPER_CATALOG.fits'}
+XCAT_FILENAMES_MAIN = {
+                       'ACS+WEBB': f'{DRIVE}/{FIELD}/{XCAT_VERSION}/catalogs/ACS+WEBB_chi-mean/f444w/{PROJECT}_{XCAT_VERSION}_ACS+WEBB_Kf444w_SUPER_CATALOG.fits',
+                       'LW': f'{DRIVE}/{FIELD}/{XCAT_VERSION}/catalogs/LW_f277w-f356w-f444w_noise-equal/f444w/{PROJECT}_{XCAT_VERSION}_LW_Kf444w_SUPER_CATALOG.fits'
+                       }
 XCAT_NAME_MAIN = 'id' # column to include, name to use
 XCAT_RAD_MAIN = 0.08
 
@@ -151,7 +166,10 @@ FLUX_UNIT = '10*nJy'
 MATCH_BAND = 'f444w' # indicates band used to match PSFs
 PSF_REF_NAME = f'{MATCH_BAND.lower()}_psf.fits'
 ANGLE = None
-MAGLIM = (14,26)
+MAGLIM = (14, 26)
+PSF_EXCLUDE_POSITIONS = [] # e.g., [(x, y, half_width), ...] 
+# in 0-indexed pixels of the PSF source images
+# peaks inside these boxes never enter the PSF stack
 PSF_DICT = {
     # oPSF generation
     'cutout_size':{}, # diameter of PSF cutout in arcsec
@@ -166,7 +184,8 @@ PSF_DICT = {
 
     # PSF homogenization
     'method':{}, # method used to homogenize PSF ('pypher' or 'phoutils')
-    'pypher_r':{}, # pypher regularization parameter for PSF homogenization
+    'lambda':{}, # Wiener regularization parameter for PSF homogenization
+    'penalty': {}, # regularization penalty operator. 'laplacian' is Pypher-like
     'oversample':{}, # oversampling factor for PSF homogenization
     'alpha':{}, # alpha parameter for photutils SplitCosineBellWindow
     'beta':{}, # beta parameter for photutils SplitCosineBellWindow
@@ -193,23 +212,16 @@ for filt in FILTERS:
     if filt == 'f606w':
         PSF_DICT['npeaks'][filt] = 2000
 
-    if filt == 'f336wu':
-        PSF_DICT['mag_lim'][filt] = 26
-        PSF_DICT['range'][filt] = [0,2]
-        PSF_DICT['radii'][filt] = [0.5,1,4,8,10]
-        PSF_DICT['sigma'][filt] = 2.5
-
-    if filt == 'f275wu':
-        PSF_DICT['mag_lim'][filt] = 26
-        PSF_DICT['range'][filt] = [1.5,3]
-        PSF_DICT['radii'][filt] = [0.5,1.,1.5,2.,4.]
-        PSF_DICT['sigma'][filt] = 2.5
-
-    PSF_DICT['method'][filt] = 'pypher'
-    if filt.upper() in FILTERS_WFC or filt in ['f430m', 'f460m', 'f480m']:
-        PSF_DICT['pypher_r'][filt] = 3e-5
+    PSF_DICT['method'][filt] = 'regz'
+    if filt.upper() in FILTERS_WFC:
+        PSF_DICT['lambda'][filt] = 3e-5
+        PSF_DICT['penalty'][filt] = 'laplacian'
+    elif filt in ['f430m', 'f460m', 'f480m']:
+        PSF_DICT['lambda'][filt] = 3e-5
+        PSF_DICT['penalty'][filt] = 'laplacian'
     else:
-        PSF_DICT['pypher_r'][filt] = 1e-4#3e-3
+        PSF_DICT['lambda'][filt] = 1e-4#3e-3
+        PSF_DICT['penalty'][filt] = 'laplacian'
     PSF_DICT['oversample'][filt] = 1#3
     PSF_DICT['alpha'][filt] = 0.2
     PSF_DICT['beta'][filt] = 0.59
@@ -217,14 +229,21 @@ for filt in FILTERS:
 ### PHOTOZ
 TRANSLATE_FNAME = f'/Users/secutler/Documents/{SURVEY}/{FIELD.lower()}/{VERSION}/{SURVEY.lower()}_{FIELD.lower()}_{VERSION[:4]}.translate'
 ITERATE_ZP = True
+# bright-source bspline residual iteration in eazy_photoz.py (reference filter is MATCH_BAND)
+# EXPERTS ONLY
+ITERATE_ZP_LIKE_GABE = False
 EAZY_FLOOR = False
-TEMPLATE_SETS = ['larson', 'sfhz_blue_agn']#['larson','sfhz_blue_agn','sfhz']
-EAZY_APERS = ['SUPER']#['SUPER',0.32,0.20]
+MAG_PRIOR = True # use the eazy magnitude prior
+PRIOR_FILE = 'F160W' # eazy prior template filte (F160W, K, R)
+PRIOR_FILTER = 'f160w' #filter to use with magnitude prior, defaults to F160W
+TEMPLATE_SETS = ['larson', ] #['larson','sfhz_blue_agn','sfhz']
+EAZY_APERS = ['SUPER',] #,0.20]
 SN_LIM_EAZY = 5 # S/N cutoff for comparing EAzY photo-z to spec-z
 SN_FILT_EAZY = 'kron' # filter to check for S/N cutoff
 
 
-### AREA CALCULATIONS
+
+### AREA CALCULATIONS (for e.g. GAIA query)
 FNAME = glob.glob(f'{DIR_IMAGES}*{MATCH_BAND.lower()}*sci.fits*')[0]
 hdr = fits.getheader(FNAME)
 L1,L2 = hdr['NAXIS1'],hdr['NAXIS2']
@@ -291,7 +310,7 @@ COV2_FILTS = ['f435w','f606w']
 COV2_APERSIZE = 0.7
 COV2_NBAND = 2 # required number of bands with coverage to have flag=0
 COV2_NAME = 'acs'
-COV2_SEL_EAZY = True
+COV2_SEL_EAZY = False
 COV2_USE_PHOT = False # include coverage flag in use_phot conditions
 
 # NUMBER OF BANDS (can choose to use specific bands; e.g. medium bands, etc.)
@@ -299,8 +318,7 @@ NBANDS_USE = True
 # Set to None to use all bands
 NBANDS_FILTS = WEBB_FILTERS
 NBANDS_NAME = 'JWST'
-# When plotting photoz-specz in eazy, select on NBANDS >= NLIM
-NBANDS_SEL_EAZY = False 
+NBANDS_SEL_EAZY = False
 NBANDS_NLIM_EAZY = None
 
 # NUMBER OF BANDS (can choose to use specific bands; e.g. medium bands, etc.)
@@ -309,7 +327,6 @@ NBANDS2_USE = True
 NBANDS2_FILTS = ['F140M','F162M','F182M','F210M',
                 'F250M','F300M','F335M','F360M','F430M','F460M','F480M'] 
 NBANDS2_NAME = 'MB'
-# When plotting photoz-specz in eazy, select on NBANDS2 >= NLIM
 NBANDS2_SEL_EAZY = True
 NBANDS2_NLIM_EAZY = 8
 
@@ -328,7 +345,10 @@ EXTRABAD_LABEL = ''
 
 # REGMASK (mask region file of your choice)
 REGMASK_USE = True
-FN_REGMASK = f'/Users/secutler/Documents/{SURVEY}/{FIELD.lower()}/{VERSION}/{PROJECT}_{VERSION}_starspike_mask.reg'
+# if FN_REGMASK == 'AUTO' and USE_GAIA == True, automatically create star masks
+FN_REGMASK = 'AUTO' #f'/Users/secutler/Documents/{SURVEY}/{FIELD.lower()}/{VERSION}/{PROJECT}_{VERSION}_starspike_mask.reg'
+# defines which filters to not create star masks for
+FILTERS_TO_SKIP = []
 
 ### BAD PIXELS
 BP_USE = True
@@ -342,7 +362,7 @@ BP_APERSIZE = 0.7
 SB_USE = True
 SB_SN_LIMIT = 3
 SB_APERSIZE = 0.2
-SB_USE_PHOT = False # include the SB selection in the use_phot selection
+SB_USE_PHOT = True
 
 ### ARTIFACTS NEAR BAD PIXELS, EDGES (e.g. saturated star segments)
 ANBP_USE = True

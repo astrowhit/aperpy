@@ -16,9 +16,9 @@ from config import DIR_IMAGES, SW_FILTERS, BLOCK_WHT_REPLACE,\
 
 SCI_FILENAMES = list(glob.glob(DIR_IMAGES+f'/*_sci.fits*'))
 BORROW_HEADER = fits.getheader(BORROW_HEADER_FILE)
+PIXEL_SCALE_STR = f'{1000*PIXEL_SCALE:d}'
 
-if not os.path.exists(f'{DIR_IMAGES}raw/'):
-    os.mkdir(f'{DIR_IMAGES}raw/')
+os.makedirs(f'{DIR_IMAGES}raw/', exist_ok=True)
 
 for filename in SCI_FILENAMES:
 
@@ -44,16 +44,15 @@ for filename in SCI_FILENAMES:
     print(filename)
     print(wht_filename)
 
-    block_wht = block_reduce(wht, int(PIXEL_SCALE/pcs), func=np.sum) / 4**2
-    block_sci = block_reduce(sci*wht, int(PIXEL_SCALE/pcs), func=np.sum) / block_wht / 4
+    scale = int(PIXEL_SCALE/pcs)
+    block_wht = block_reduce(wht, scale, func=np.sum) / (scale**2)**2
+    block_sci = block_reduce(sci*wht, scale, func=np.sum) / block_wht / (scale**2)
 
     block_sci[~np.isfinite(block_sci)]=0.
     block_wht[~np.isfinite(block_wht)]=0.
 
     cols = ['CRPIX1',
     'CRPIX2',
-    'CD1_1',
-    'CD2_2',
     'CDELT1',
     'CDELT2',
     'CUNIT1',
@@ -65,17 +64,28 @@ for filename in SCI_FILENAMES:
     'LONPOLE',
     'LATPOLE']
 
+    if 'CD1_1' in header:
+        cols += ['CD1_1', 'CD2_2']
+        if 'CD1_2' in header:
+            cols += ['CD1_2', 'CD2_1']
+            
+    if 'PC1_1' in header:
+        cols += ['PC1_1', 'PC2_2']
+        if 'PC1_2' in header:
+            cols += ['PC1_2', 'PC2_1']
+
     for coln in cols:
-        header[coln] = BORROW_HEADER[coln]
+        if coln in header:
+            header[coln] = BORROW_HEADER[coln]
 
     if 'bcgs' in filename: # HACK to keep things working smoothly for uncover...
-        fits.PrimaryHDU(block_sci, header=header).writeto(filename.replace('_bcgs_sci', '_block40_bcgs_sci'), overwrite=True)
-        fits.PrimaryHDU(block_wht, header=header).writeto(filename.replace('_bcgs_sci', '_block40_wht'), overwrite=True)
-        print(filename.replace('_bcgs_sci', '_block40_bcgs_sci'))
+        fits.PrimaryHDU(block_sci, header=header).writeto(filename.replace('_bcgs_sci', f'_block{PIXEL_SCALE_STR}_bcgs_sci'), overwrite=True)
+        fits.PrimaryHDU(block_wht, header=header).writeto(filename.replace('_bcgs_sci', f'_block{PIXEL_SCALE_STR}_wht'), overwrite=True)
+        print(filename.replace('_bcgs_sci', f'_block{PIXEL_SCALE_STR}_bcgs_sci'))
     else:
-        fits.PrimaryHDU(block_sci, header=header).writeto(filename.replace('_sci', '_block40_sci'), overwrite=True)
-        fits.PrimaryHDU(block_wht, header=header).writeto(filename.replace('_sci', '_block40_wht'), overwrite=True)
-        print(filename.replace('_sci', '_block40_sci'))
+        fits.PrimaryHDU(block_sci, header=header).writeto(filename.replace('_sci', f'_block{PIXEL_SCALE_STR}_sci'), overwrite=True)
+        fits.PrimaryHDU(block_wht, header=header).writeto(filename.replace('_sci', f'_block{PIXEL_SCALE_STR}_wht'), overwrite=True)
+        print(filename.replace('_sci', f'_block{PIXEL_SCALE_STR}_sci'))
 
     os.rename(filename,filename.replace(DIR_IMAGES,DIR_IMAGES+'raw/'))
     os.rename(wht_filename,wht_filename.replace(DIR_IMAGES,DIR_IMAGES+'raw/'))
@@ -104,8 +114,6 @@ if USE_EXPTIME:
 
         cols = ['CRPIX1',
         'CRPIX2',
-        'CD1_1',
-        'CD2_2',
         'CDELT1',
         'CDELT2',
         'CUNIT1',
@@ -117,14 +125,24 @@ if USE_EXPTIME:
         'LONPOLE',
         'LATPOLE']
 
+        if 'CD1_1' in header:
+            cols += ['CD1_1', 'CD2_2']
+            if 'CD1_2' in header:
+                cols += ['CD1_2', 'CD2_1']
+                    
+        if 'PC1_1' in header:
+            cols += ['PC1_1', 'PC2_2']
+            if 'PC1_2' in header:
+                cols += ['PC1_2', 'PC2_1']
+
         for coln in cols:
             header[coln] = BORROW_HEADER[coln]
 
         if 'bcgs' in filename: # HACK to keep things working smoothly for uncover...
-            fits.PrimaryHDU(block_exp, header=header).writeto(filename.replace('_bcgs_exp', '_block40_bcgs_exp'), overwrite=True)
-            print(filename.replace('_bcgs_exp', '_block40_bcgs_exp'))
+            fits.PrimaryHDU(block_exp, header=header).writeto(filename.replace('_bcgs_exp', f'_block{PIXEL_SCALE_STR}_bcgs_exp'), overwrite=True)
+            print(filename.replace('_bcgs_exp', f'_block{PIXEL_SCALE_STR}_bcgs_exp'))
         else:
-            fits.PrimaryHDU(block_exp, header=header).writeto(filename.replace('_exp', '_block40_exp'), overwrite=True)
-            print(filename.replace('_exp', '_block40_exp'))
+            fits.PrimaryHDU(block_exp, header=header).writeto(filename.replace('_exp', f'_block{PIXEL_SCALE_STR}_exp'), overwrite=True)
+            print(filename.replace('_exp', f'_block{PIXEL_SCALE_STR}_exp'))
 
         os.rename(filename,filename.replace(DIR_IMAGES,DIR_IMAGES+'raw/'))

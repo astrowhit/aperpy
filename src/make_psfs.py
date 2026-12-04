@@ -4,7 +4,10 @@ from astropy.io import fits
 import numpy as np
 import os, sys
 from astropy.nddata import block_reduce
-from photutils.psf.matching import create_matching_kernel, SplitCosineBellWindow
+try:
+    from photutils.psf_matching import make_kernel, make_wiener_kernel, SplitCosineBellWindow
+except:
+    from photutils.psf.matching import make_kernel, make_wiener_kernel, SplitCosineBellWindow
 from scipy.ndimage import zoom
 from astropy.visualization import simple_norm
 from photutils.centroids import centroid_2dg
@@ -17,7 +20,22 @@ sys.path.insert(0, PATH_CONFIG)
 from config import DIR_PSFS, PIXEL_SCALE, DIR_IMAGES, DIR_OUTPUT, FILTERS, PHOT_ZP, \
                 MATCH_BAND, SKYEXT, DIR_KERNELS, MAGLIM, PSF_DICT, OVERWRITE
 from psf_tools import *
+try:
+    from config import PSF_EXCLUDE_POSITIONS
+except ImportError:  # older configs predate this option
+    PSF_EXCLUDE_POSITIONS = []
 
+def find_one(pattern):
+    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu)
+    hits = glob.glob(pattern)
+    if len(hits) != 1:
+        sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
+    return hits[0]
+
+def sci_image(band):
+    # sky-subtracted images live in DIR_OUTPUT, raw ones in DIR_IMAGES; match the band token exactly
+    dir_sci = DIR_IMAGES if SKYEXT == '' else DIR_OUTPUT
+    return find_one(os.path.join(dir_sci, f'*_{band}_*sci{SKYEXT}.fits*'))
 
 outdir = DIR_PSFS
 if not os.path.exists(outdir):
@@ -30,13 +48,9 @@ if not os.path.exists(plotdir):
 
 target_filter = MATCH_BAND
 image_dir = DIR_OUTPUT
-print('target filter',target_filter)
+print('target filter', target_filter)
 # hdr = fits.getheader(glob.glob(os.path.join(DIR_OUTPUT, f'*{target_filter}*sci{SKYEXT}.fits*'))[0])
-if SKYEXT == '':
-    filename = glob.glob(os.path.join(DIR_IMAGES, f'*{target_filter}*sci{SKYEXT}.fits*'))[0]
-else:
-    filename = glob.glob(os.path.join(DIR_OUTPUT, f'*{target_filter}*sci{SKYEXT}.fits*'))[0]
-hdr = fits.getheader(filename)
+hdr = fits.getheader(sci_image(target_filter))
 
 
 ### Make ePSFs
@@ -52,10 +66,7 @@ for pfilt in use_filters:
 
     print()
     print(f'Finding stars for {pfilt}...')
-    if SKYEXT == '':
-        filename = glob.glob(os.path.join(DIR_IMAGES, f'*{pfilt}*sci{SKYEXT}.fits*'))[0]
-    else:
-        filename = glob.glob(os.path.join(DIR_OUTPUT, f'*{pfilt}*sci{SKYEXT}.fits*'))[0]
+    filename = sci_image(pfilt)
     suffix = '.fits' + filename.split('.fits')[-1]
     starname = filename.replace(suffix, '_star_cat.fits').replace(DIR_OUTPUT, DIR_PSFS)
     outname = os.path.join(DIR_PSFS, f'{pfilt}.fits')
@@ -86,7 +97,8 @@ for pfilt in use_filters:
 
     peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir,
         label=pfilt, zp=PHOT_ZP[pfilt], range=range, radii=radii,
-        threshold_max=threshold_max, mag_lim=mag_lim, npeaks=npeaks)
+        threshold_max=threshold_max, mag_lim=mag_lim, npeaks=npeaks,
+        exclude_positions=PSF_EXCLUDE_POSITIONS)
     
     print(f'Found {len(peaks)} bright sources')
 
@@ -106,7 +118,7 @@ for pfilt in use_filters:
     # psf.select(snr_lim=snr_lim, dshift_lim=3, mask_lim=0.4, showme=True, nsig=30)
     psf.save(outname.replace('.fits',''))
 
-    psfmodel = renorm_psf(psf.psf_average, filt=pfilt)
+    psfmodel = renorm_psf(psf.psf_average, filt=pfilt, dir_config=PATH_CONFIG)
     fits.writeto('_'.join([outname.replace('.fits',''), 'psf_norm.fits']), np.array(psfmodel),overwrite=True)
     imshow(psf.data[psf.ok],nsig=50,title=psf.cat['id'][psf.ok].data)
     plt.savefig(outname.replace('.fits','_stamps_used.pdf').replace(outdir,plotdir),dpi=300)
@@ -130,13 +142,14 @@ for pfilt in use_filters:
               'Check OVERWRITE param in config if this is not the desired effect.')
         continue
 
-    target_psf = fits.getdata(glob.glob(DIR_PSFS+'*'+target_filter.lower()+'*'+'psf.fits')[0])
+    target_psf = fits.getdata(os.path.join(DIR_PSFS, f'{target_filter.lower()}_psf.fits'))
 
     filt_psf = fits.getdata(psfname)
 
     method = PSF_DICT['method'][pfilt]
     oversample = PSF_DICT['oversample'][pfilt]
-    pypher_r = PSF_DICT['pypher_r'][pfilt]
+    reg_val = PSF_DICT['lambda'][pfilt]
+    penalty = PSF_DICT['penalty'][pfilt]
     alpha = PSF_DICT['alpha'][pfilt]
     beta = PSF_DICT['beta'][pfilt]
 
@@ -151,22 +164,24 @@ for pfilt in use_filters:
 
     print(f'Building {pfilt}-->{MATCH_BAND} kernel...')
     assert(filt_psf.shape == target_psf.shape, f'Shape of filter psf ({filt_psf.shape}) must match target psf ({target_psf.shape})')
-    if method == 'pypher':
-        fits.writeto(DIR_KERNELS+'psf_a.fits',filt_psf,header=hdr,overwrite=True)
-        fits.writeto(DIR_KERNELS+'psf_b.fits',target_psf,header=hdr,overwrite=True)
-        os.system(f'pypher {DIR_KERNELS}psf_a.fits {DIR_KERNELS}psf_b.fits {DIR_KERNELS}kernel_a_to_b.fits -r {pypher_r:.3g}')
-        kernel = fits.getdata(DIR_KERNELS+'kernel_a_to_b.fits')
-        os.remove(DIR_KERNELS+'psf_a.fits')
-        os.remove(DIR_KERNELS+'psf_b.fits')
-        os.remove(DIR_KERNELS+'kernel_a_to_b.fits')
-        os.remove(DIR_KERNELS+'kernel_a_to_b.log')
+    if method == 'regz':
+        print(pfilt, penalty)
+        kernel = make_wiener_kernel(filt_psf, target_psf, regularization=reg_val, penalty=penalty)
+        # fits.writeto(DIR_KERNELS+'psf_a.fits',filt_psf,header=hdr,overwrite=True)
+        # fits.writeto(DIR_KERNELS+'psf_b.fits',target_psf,header=hdr,overwrite=True)
+        # os.system(f'pypher {DIR_KERNELS}psf_a.fits {DIR_KERNELS}psf_b.fits {DIR_KERNELS}kernel_a_to_b.fits -r {pypher_r:.3g}')
+        # kernel = fits.getdata(DIR_KERNELS+'kernel_a_to_b.fits')
+        # os.remove(DIR_KERNELS+'psf_a.fits')
+        # os.remove(DIR_KERNELS+'psf_b.fits')
+        # os.remove(DIR_KERNELS+'kernel_a_to_b.fits')
+        # os.remove(DIR_KERNELS+'kernel_a_to_b.log')
 
-    elif method == 'photutils':
+    elif method == 'window':
         window = SplitCosineBellWindow(alpha=alpha, beta=beta)
-        kernel =  create_matching_kernel(filt_psf, target_psf, window=window)
+        kernel = make_kernel(filt_psf, target_psf, window=window)
     
     else:
-        print("PSF_DICT['method'] must be 'pypher' or 'photutils'. See config.")
+        print("PSF_DICT['method'] must be 'regz' or 'window'. See config.")
         raise
 
     if oversample > 1:
@@ -228,13 +243,14 @@ for i, pfilt in enumerate(use_filters[1:]):
     plt.ylim(0.95,1.05)
 
     method = PSF_DICT['method'][pfilt]
-    pypher_r = PSF_DICT['pypher_r'][pfilt]
+    reg_val = PSF_DICT['lambda'][pfilt]
+    penalty = PSF_DICT['penalty'][pfilt]
     alpha = PSF_DICT['alpha'][pfilt]
     beta = PSF_DICT['beta'][pfilt]
-    if method == 'pypher':
-        plt.title('pypher r={}'.format(pypher_r))
-    elif method == 'photutils':
-        plt.title('alpha={}, beta={}'.format(alpha,beta))
+    if method == 'regz':
+        plt.title(f'Wiener: $\\lambda={reg_val}$, {penalty}')
+    elif method == 'window':
+        plt.title(f'Window: $\\alpha={alpha}$, $\\beta={beta}$')
 
     plt.axvline(x=0.16,ls=':')
     plt.xlabel('radius arcsec')

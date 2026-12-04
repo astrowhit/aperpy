@@ -57,8 +57,5 @@ if run_eazy:
         for kern in KERNELS:
             for APER in ['SUPER'] + PHOT_APER:
                 for template in TEMPLATE_SETS:
-                    ITERATE = [False,]
-                    if ITERATE_ZP: ITERATE += [True]
-                    for ITER in ITERATE:
-                        run(f'python {PATH_APERPY}/eazy_photoz.py {DIR_CONFIG} {det_nickname} {kern} {APER} {template} {ITER}')
+                    run(f'python {PATH_APERPY}/eazy_photoz.py {DIR_CONFIG} {det_nickname} {kern} {APER} {template} {ITERATE_ZP}')
 

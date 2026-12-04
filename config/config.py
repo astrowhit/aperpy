@@ -15,8 +15,8 @@ DETECTION_PARAMS = dict(
     thresh =  1.2,
     minarea = 3,
     kernelfwhm = 3.5,
-    deblend_nthresh = 32,
-    deblend_cont = 0.0001,
+    deblend_nthresh = 64,
+    deblend_cont = 0.00001,
     clean_param = 1.0,
     clean = False,
     )
@@ -27,6 +27,7 @@ PHOT_FLUXRADIUS = 0.5, 0.6 # FLUX_RADIUS at 50% and 60% of flux (always keep 0.5
 PHOT_KRONPARAM = 6.0 # SE hardcodes this as 6.0
 PHOT_USEMASK = True # masks out neighbors when measuring kron, auto fluxes, and flux radius (not circ apers)
 FLAG_CLEANED = True # flag sources that would be cleaned by SEP
+USE_CLEANED = True # remove flag_clean=1 sources from use_phot
 
 PIXEL_SCALE = 0.04 # arcsec / px
 APPLY_MWDUST = 'MEDIAN'
@@ -34,6 +35,7 @@ USE_FFT_CONV = True
 
 PHOT_EMPTYAPER_DIAMS = np.linspace(0.16, 1.4, 30)
 
+GROW_SEGMAP = True # grow segmap to more aggressively flag blends
 BLEND_SHRINK_FACTOR = 1.2 # factor by which the isophotal areas are shrunk for assigning apertures to blends
 
 SCI_APER = 0.32 # set to the aperture size you expect to use most
@@ -41,7 +43,7 @@ MAKE_SCIREADY_ALL = True # make aperture corrected catalogs for all apertures
 
 ### DIRECTORIES
 PROJECT = 'PROJECT'
-VERSION = '0.0.1'
+VERSION = 'v0.0.1'
 WORKING_DIR = 'path/to/working/directory'
 DIR_IMAGES = os.path.join(WORKING_DIR, 'images/')
 DIR_OUTPUT = os.path.join(WORKING_DIR, 'output/')
@@ -55,9 +57,15 @@ USE_EXPTIME = False # use exposure time maps to get median exposure time for eac
 
 BORROW_HEADER_FILE = 'path/to/image/file/'
 
-PATH_SW_ENERGY = os.path.join(APERPY,'config/Encircled_Energy_SW_ETCv2.txt')
-PATH_LW_ENERGY = os.path.join(APERPY,'config/Encircled_Energy_LW_ETCv2.txt')
-PATH_HST_ENERGY = os.path.join(APERPY,'config/Encircled_Energy_HST_ETCv2.txt')
+PATH_SW_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_SW_ETCv2.txt')
+PATH_LW_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_LW_ETCv2.txt')
+PATH_HST_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_HST_ETCv2.txt')
+PATH_WFC_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_WFC3_ETCv2.txt')
+PATH_ACS_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_ACS_ETCv2.txt')
+# UVIS filters have suffix U, e.g. F275WU
+PATH_UVIS_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_UVIS_ETCv2.txt')
+# NIRISS can now be run alongside NIRCam; NIRISS filters have suffix N, e.g. F158MN
+PATH_NIRISS_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_NIRISS_ETCv2.txt')
 
 SKYEXT = '_skysubvar'
 BLOCK_WHT_REPLACE = ('sci', 'wht') # for resampling images
@@ -82,13 +90,15 @@ FILTER_SIZE = 8.3 # arcsec
 BACKPARAMS = dict(bw=32, bh=32, fw=8, fh=8, maskthresh=1, fthresh=0.)
 BACKTYPE = 'var' # var, global, med, or none
 
+FILTERS_UVIS = []
 FILTERS_ACS = ['F435W','F606W','F814W']
 FILTERS_WFC = ['F105W','F125W','F140W','F160W']
-HST_FILTERS = FILTERS_ACS + FILTERS_WFC
+HST_FILTERS = FILTERS_UVIS + FILTERS_ACS + FILTERS_WFC
 
 SW_FILTERS = ['F090W','F115W','F150W','F200W']
 LW_FILTERS = ['F277W','F356W','F410M','F444W']
-WEBB_FILTERS = SW_FILTERS + LW_FILTERS
+FILTERS_NIRISS = []
+WEBB_FILTERS = SW_FILTERS + LW_FILTERS + FILTERS_NIRISS
 
 FILTERS = HST_FILTERS + WEBB_FILTERS
 FILTERS = [filt.lower() for filt in FILTERS]
@@ -103,7 +113,9 @@ USE_COMBINED_KRON_IMAGE = True   # uses a REF_BAND PSF-matched NE image for kron
 KRON_COMBINED_BANDS = {}
 KRON_COMBINED_BANDS['LW'] = ('f277w', 'f356w', 'f444w')
 KRON_ZPT = 28.9 # I hope it's the same as all of your combined mosaics!
-KRON_MASKBLENDS = False # if True, mask large Kron radii for blended sources 
+KRON_MASKBLENDS = True # if True, mask large Kron radii for blended sources 
+KRON_SUBAPER_MAX = 2.0 # aperture to substitute for sources with unreliable Kron when color aper is 1.4"
+
 
 DETECTION_NICKNAMES = []
 for nickname in DETECTION_GROUPS:
@@ -120,12 +132,13 @@ for group in DETECTION_GROUPS:
             if (f'sci{SKYEXT}.fits.gz' in path) & (filt in path):
                 DETECTION_IMAGES[filt] = path
 
-ID_FLOOR = 1000000 # value to add to all IDs
+ID_FLOOR = 0 # value to add to all IDs
 # zero if you want to leave them untouched, will not work with XCAT below
 
 ### CROSSMATCH to old ID versions
 # set path to None to ignore
-XCAT_FILENAMES_MAIN = {'LW': 'path/to/previous/LW/catalog/version.fits'}
+XCAT_FILENAMES_MAIN = None 
+# or e.g., XCAT_FILENAMES_MAIN = {'LW': 'path/to/previous/LW/catalog/version.fits'}
 XCAT_NAME_MAIN = 'id' # column to include, name to use
 XCAT_RAD_MAIN = 0.08
 
@@ -139,7 +152,9 @@ FLUX_UNIT = '10*nJy'
 MATCH_BAND = 'f444w' # indicates band used to match PSFs
 PSF_REF_NAME = f'{MATCH_BAND.lower()}_psf.fits'
 MAGLIM = (14,26)
-PSF_FOV = 4 # arcsec
+PSF_EXCLUDE_POSITIONS = [] # e.g., [(x, y, half_width), ...] 
+# in 0-indexed pixels of the PSF source images
+# peaks inside these boxes never enter the PSF stack
 PSF_DICT = {
     # oPSF generation
     'cutout_size':{}, # diameter of PSF cutout in arcsec
@@ -173,23 +188,30 @@ for filt in FILTERS:
     PSF_DICT['npeaks'][filt] = 1000
     PSF_DICT['aper_scale'][filt] = 0.04/PIXEL_SCALE
 
-    PSF_DICT['method'][filt] = 'pypher'
-    PSF_DICT['pypher_r'][filt] = 1e-4
+    PSF_DICT['method'][filt] = 'regz'
+    PSF_DICT['lambda'][filt] = 1e-4
+    PSF_DICT['penalty'][filt] = 'laplacian'
     PSF_DICT['oversample'][filt] = 1
-    PSF_DICT['alpha'][filt] = 0.1
-    PSF_DICT['beta'][filt] = 0.15
+    PSF_DICT['alpha'][filt] = 0.2
+    PSF_DICT['beta'][filt] = 0.59
 
 
 ### PHOTOZ
 TRANSLATE_FNAME = '/path/to/eazy.translate'
 ITERATE_ZP = False
+# bright-source bspline residual iteration in eazy_photoz.py (reference filter is MATCH_BAND)
+# EXPERTS ONLY
+ITERATE_ZP_LIKE_GABE = False
 EAZY_FLOOR = False
+MAG_PRIOR = True # use the eazy magnitude prior
+PRIOR_FILE = 'F160W' # eazy prior template filte (F160W, K, R)
+PRIOR_FILTER = 'f160w' #filter to use with magnitude prior, defaults to F160W
 TEMPLATE_SETS = ('fsps_full', 'sfhz')
 EAZY_APERS = ['SUPER', 0.32] #Catalogs to run eazy on
 SN_LIM_EAZY = 5 # S/N cutoff for comparing EAzY photo-z to spec-z
 SN_FILT_EAZY = 'kron' # filter to check for S/N cutoff
 
-### AREA CALCULATIONS
+### AREA CALCULATIONS (for e.g. GAIA query)
 FNAME = glob.glob(f'{DIR_IMAGES}*{LW_FILTERS[-1].lower()}*sci.fits*')[0]
 hdr = fits.getheader(FNAME)
 L1,L2 = hdr['NAXIS1'],hdr['NAXIS2']
@@ -236,7 +258,7 @@ GAIA_ROW_LIMIT = 10000
 GAIA_XMATCH_RADIUS = 0.6*u.arcsec
 
 # EXTERNAL STARS (useful for high proper motion stars)
-EXTERNALSTARS_USE = True
+EXTERNALSTARS_USE = False
 FN_EXTERNALSTARS = 'path/to/external/files/star_catalog.fits' # includes ra and dec at minimum
 EXTERNALSTARS_XMATCH_RADIUS = 0.7*u.arcsec
 
@@ -255,8 +277,8 @@ COV2_FILTS = ['f435w','f606w']
 COV2_APERSIZE = 0.7
 COV2_NBAND = 2 # required number of bands with coverage to have flag=0
 COV2_NAME = 'acs'
-COV2_SEL_EAZY = True
-COV2_USE_PHOT = True # include coverage flag in use_phot conditions
+COV2_SEL_EAZY = False
+COV2_USE_PHOT = False # include coverage flag in use_phot conditions
 
 # NUMBER OF BANDS (can choose to use specific bands; e.g. medium bands, etc.)
 NBANDS_USE = True
@@ -269,7 +291,6 @@ NBANDS_NLIM_EAZY = None
 
 # NUMBER OF BANDS (can choose to use specific bands; e.g. medium bands, etc.)
 NBANDS2_USE = True
-NBANDS2_APERSIZE = 0.7
 # Set to None to use all bands
 NBANDS2_FILTS = [filt.lower() for filt in SW_FILTERS]
 NBANDS2_NAME = 'NIRCAM_SW'
@@ -279,26 +300,24 @@ NBANDS2_NLIM_EAZY = 4
 
 # BADWHT (useful for bad regions of the images)
 BADWHT_USE = True 
-FN_BADWHT = os.path.join(os.path.join(WORKING_DIR, DIR_IMAGES), 'uncover_v7.0_abell2744clu_f200w_block40_wht.fits.gz')
+FN_BADWHT = 'path/to/external/files/weight.fits'
 SATURATEDSTAR_MAGLIMIT = 21
 SATURATEDSTAR_FILT = 'f200w'
 SATURATEDSTAR_APERSIZE = 0.7
 
-### Single-band sources (potential bad pixels and strong emitters)
-SB_USE = True
-SB_SN_LIMIT = 3
-SB_APERSIZE = 0.2
-SB_USE_PHOT = False # include the SB selection in the use_phot selection
-
 # EXTRABAD (e.g. bCGs)
-EXTRABAD_USE = True
-FN_EXTRABAD = 'path/to/external/files/uncover_v7.0_f444w_bcgs_out.fits'
+EXTRABAD_USE = False
+FN_EXTRABAD = 'path/to/external/files/bCG_residuals.fits'
 EXTRABAD_XMATCH_RADIUS = 3*u.arcsec
 EXTRABAD_LABEL = 'bCG residuals'
 
 # REGMASK (mask region file of your choice)
 REGMASK_USE = True
-FN_REGMASK = 'path/to/external/files/UNCOVER_v2.2.0_SUPERCATALOG_starspike_mask.reg'
+# if FN_REGMASK == 'AUTO' and USE_GAIA == True, 
+# automatically create star masks using WCS tables 
+FN_REGMASK = 'path/to/external/files/starspike_mask.reg'
+# defines which filters to not create star masks for if AUTO
+FILTERS_TO_SKIP = []
 
 ### BAD PIXELS
 BP_USE = True
@@ -312,7 +331,7 @@ BP_APERSIZE = 0.7
 SB_USE = True
 SB_SN_LIMIT = 3
 SB_APERSIZE = 0.2
-SB_USE_PHOT = False # include the SB selection in the use_phot selection
+SB_USE_PHOT = True # include the SB selection in the use_phot selection
 
 ### ARTIFACTS NEAR BAD PIXELS, EDGES
 ANBP_USE = True

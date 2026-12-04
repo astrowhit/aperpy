@@ -10,7 +10,8 @@ import sys
 PATH_CONFIG = sys.argv[1]
 sys.path.insert(0, PATH_CONFIG)
 
-from config import DIR_OUTPUT, DIR_IMAGES, DIR_KERNELS, DIR_OUTPUT, FILTERS, USE_FFT_CONV, WHT_REPLACE, SKYEXT, IS_COMPRESSED
+from config import DIR_OUTPUT, DIR_IMAGES, DIR_KERNELS, DIR_OUTPUT, FILTERS, USE_FFT_CONV,\
+                   WHT_REPLACE, SKYEXT, IS_COMPRESSED, OVERWRITE
 
 KERNEL = sys.argv[2]
 if SKYEXT == '':
@@ -27,6 +28,10 @@ else:
     convolve_func = convolve
     convolve_kwargs = {}
 
+def is_stale(out, inputs):
+    # rebuild if missing or older than any input (sci, wht, kernel) -- existing maps used to be reused silently
+    return (not os.path.exists(out)) or os.path.getmtime(out) < max(os.path.getmtime(p) for p in inputs)
+
 for filename in SCI_FILENAMES:
     outsciname = filename.replace(f'{SKYEXT}.fits', f'{SKYEXT}_{KERNEL}-matched.fits')
     outwhtname = filename.replace(f'_sci{SKYEXT}.fits', f'_wht_{KERNEL}-matched.fits')
@@ -34,22 +39,22 @@ for filename in SCI_FILENAMES:
         outsciname = outsciname.replace(DIR_IMAGES, DIR_OUTPUT)
         outwhtname = outwhtname.replace(DIR_IMAGES, DIR_OUTPUT)
     
-    if os.path.exists(outsciname) and os.path.exists(outwhtname):
-        print(outsciname, outwhtname)
-        print(f'Convolved images exist, I will not overwrite')
-        continue
+    bands = [b for b in FILTERS if f'_{b}_' in os.path.basename(filename)]
+    if len(bands) != 1:
+        print(f'Expected exactly one configured band in filename {filename}, found {bands}! Check your config for requested bands!')
+        sys.exit(1)
+    band = bands[0]
 
     fn_weight = filename.replace(DIR_OUTPUT, DIR_IMAGES).replace(WHT_REPLACE[0], WHT_REPLACE[1])
-
-    haveit = False
-    # while not haveit:
-    for band in FILTERS:
-        if band in filename:
-            haveit = True
-            break
-    if not haveit:
-        print(f'Valid band not found in filename {filename}! Check your config for requested bands!')
-        sys.exit()
+    fn_kernel = os.path.join(DIR_KERNELS, f'{band}_kernel.fits')
+    inputs = [filename, fn_weight] + ([fn_kernel] if band != KERNEL else [])
+    sci_stale = OVERWRITE or is_stale(outsciname, inputs)
+    wht_stale = OVERWRITE or is_stale(outwhtname, inputs)
+    if not (sci_stale or wht_stale):
+        print(outsciname, outwhtname)
+        print(f'Convolved images exist and are newer than their inputs, skipping. '
+              'Check OVERWRITE param in config if this is not the desired effect.')
+        continue
 
     print(band)
     print('  science image: ', filename)
@@ -58,12 +63,11 @@ for filename in SCI_FILENAMES:
     if band != KERNEL:
         print(f'  PSF-matching sci {band} to {KERNEL}')
         tstart = time.time()
-        fn_kernel = os.path.join(DIR_KERNELS, f'{band}_kernel.fits')
         print('  using kernel ', fn_kernel.split('/')[-1])
         kernel = fits.getdata(fn_kernel)
         kernel /= np.sum(kernel)
 
-        if not os.path.exists(outsciname):
+        if sci_stale:
             hdul = fits.open(filename)
             print('Running science image convolution...')
             hdul[0].data = convolve_func(hdul[0].data, kernel, **convolve_kwargs).astype(np.float32)
@@ -77,7 +81,8 @@ for filename in SCI_FILENAMES:
         else:
             print(outsciname)
             print(f'{band.upper()} convolved science image exists, I will not overwrite')
-        if not os.path.exists(outwhtname):
+
+        if wht_stale:
             hdul_wht = fits.open(fn_weight)
             weight = hdul_wht[0].data
             print('Running weight image convolution...')
@@ -98,12 +103,12 @@ for filename in SCI_FILENAMES:
         print(f'Finished in {time.time()-tstart:2.2f}s')
 
     else:
-        if not os.path.exists(outsciname):
+        if sci_stale:
             hdul = fits.open(filename)
             hdul.writeto(outsciname, overwrite=True)
             # hdul.writeto(filename.replace(DIR_IMAGES, DIR_OUTPUT).replace(f'{SKYEXT}.fits', f'{SKYEXT}_{KERNEL}-matched.fits'), overwrite=True)
             hdul.close()
-        if not os.path.exists(outwhtname):
+        if wht_stale:
             hdul_wht = fits.open(fn_weight)
             hdul_wht.writeto(outwhtname, overwrite=True)
             # hdul_wht.writeto(filename.replace(DIR_IMAGES, DIR_OUTPUT).replace(f'_sci{SKYEXT}.fits', f'_wht_{KERNEL}-matched.fits'), overwrite=True)

@@ -11,11 +11,6 @@ from astropy.nddata import block_reduce
 from skimage.filters import threshold_multiotsu
 
 import sys
-PATH_CONFIG = sys.argv[1]
-sys.path.insert(0, PATH_CONFIG)
-
-from config import DIR_CATALOGS, DETECTION_GROUPS, DETECTION_IMAGES,\
-    DIRWHT_REPLACE, IS_COMPRESSED, WHT_REPLACE, OVERWRITE
 
 # chi-mean, noise-equalized, stack
 def simple_chi_mean(bands, outname, science_fnames, weight_fnames, is_compressed=True):
@@ -146,10 +141,13 @@ def p_dist_chi_mean(x, amplitude=1, N=6):
             np.exp(- 0.5 * g) * (g)**(N/2. - 1.)
 
 
-def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, nreg=3, is_compressed=True, save_reg=False, overwrite=False):
+def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', nreg=3, is_compressed=True, 
+                    save_reg=False, save_plots=True, overwrite=False):
+    
     plotpath = os.path.join(outpath, 'detection_figures/')
-    if not os.path.exists(plotpath):
-        os.mkdir(plotpath)
+    if save_plots:
+        if not os.path.exists(plotpath):
+                os.mkdir(plotpath)
     
     chiout = f'{outname}_chi-mean.fits'
     nout = f'{outname}_nbands.fits'
@@ -192,7 +190,8 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, nreg=3, is_co
             ax2.imshow(block_reduce(regions,2,np.min), origin='lower')
             ax2.set_title(band)
             ax2.axis('off')
-            fig1.savefig(fn_save)
+            if save_plots:
+                fig1.savefig(fn_save)
 
             if save_reg:
                 wreg_file = os.path.join(outpath,f'{band}_weight_regions.fits')
@@ -241,7 +240,8 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, nreg=3, is_co
                 
                 corr_ratio_rms_list.append(corr_ratio_rms)
             
-            fig1.savefig(os.path.join(plotpath,f'{band}_gaussian_noise_regions.pdf'))
+            if save_plots:
+                fig1.savefig(os.path.join(plotpath,f'{band}_gaussian_noise_regions.pdf'))
 
             del sci_norm
             del rms_norm
@@ -302,12 +302,19 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, nreg=3, is_co
     ax2.set_xlim(-3, 9)
     ax2.set_yscale('log')
     fn_save = os.path.join(plotpath,'final_noise_regions.png')
-    fig1.savefig(fn_save)
+    if save_plots:
+        fig1.savefig(fn_save)
 
 
 
 
 if __name__ == "__main__":
+    PATH_CONFIG = sys.argv[1]
+    sys.path.insert(0, PATH_CONFIG)
+
+    from config import DIR_CATALOGS, DETECTION_GROUPS, DETECTION_IMAGES,\
+        DIRWHT_REPLACE, IS_COMPRESSED, WHT_REPLACE, OVERWRITE
+
     DET_NICKNAME = sys.argv[2]
     DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
     outpath = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}')
@@ -335,7 +342,8 @@ if __name__ == "__main__":
         scaled_chi_mean(bands, os.path.join(outpath, f'{DET_NICKNAME}'),
                         science_fnames= science_fnames,
                         weight_fnames= weight_fnames,
-                        nreg= nreg, is_compressed=IS_COMPRESSED,
+                        nreg= nreg, outpath= outpath,
+                        is_compressed=IS_COMPRESSED,
                         overwrite=OVERWRITE)
 
     else:

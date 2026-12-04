@@ -47,7 +47,10 @@ for filename in SCI_FILENAMES:
     img = fits.getdata(fn_sci)
     wht = fits.getdata(fn_wht)
     mask = None
+    # mask = (wht <= 0.) & np.isnan(wht)
+    # mask[~mask] = sigma_clip(img[~mask], sigma=5, masked=True, grow=2).mask
 
+    img[wht<=0.] = np.nan
     back = compute_background(img, mask, BACKTYPE.upper(), BACKPARAMS)
     img[wht<=0.] = 0.
     back[wht<=0.] = 0.
