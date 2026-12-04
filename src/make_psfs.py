@@ -5,9 +5,9 @@ import numpy as np
 import os, sys
 from astropy.nddata import block_reduce
 try:
-    from photutils.psf_matching import create_matching_kernel, SplitCosineBellWindow
-except ImportError:  # photutils < 2.4 keeps these under photutils.psf.matching
-    from photutils.psf.matching import create_matching_kernel, SplitCosineBellWindow
+    from photutils.psf_matching import make_kernel, make_wiener_kernel, SplitCosineBellWindow
+except:
+    from photutils.psf.matching import make_kernel, make_wiener_kernel, SplitCosineBellWindow
 from scipy.ndimage import zoom
 from astropy.visualization import simple_norm
 from photutils.centroids import centroid_2dg
@@ -17,8 +17,8 @@ from astropy.convolution import convolve_fft
 PATH_CONFIG = sys.argv[1]
 sys.path.insert(0, PATH_CONFIG)
 
-from config import DIR_PSFS, PIXEL_SCALE, DIR_OUTPUT, PSF_FOV, FILTERS, PHOT_ZP, \
-                MATCH_BAND, SKYEXT, DIR_KERNELS, OVERSAMPLE, ALPHA, BETA, PYPHER_R, MAGLIM, LW_FILTERS
+from config import DIR_PSFS, PIXEL_SCALE, DIR_IMAGES, DIR_OUTPUT, FILTERS, PHOT_ZP, \
+                MATCH_BAND, SKYEXT, DIR_KERNELS, MAGLIM, PSF_DICT, OVERWRITE
 from psf_tools import *
 try:
     from config import PSF_EXCLUDE_POSITIONS
@@ -26,8 +26,9 @@ except ImportError:  # older configs predate this option
     PSF_EXCLUDE_POSITIONS = []
 
 def find_one(pattern):
-    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu)
-    hits = glob.glob(pattern)
+    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu);
+    # '.fits*' also matches backups such as 'sci.fits.gz.og', so keep only real FITS files
+    hits = [h for h in glob.glob(pattern) if h.endswith(('.fits', '.fits.gz'))]
     if len(hits) != 1:
         sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
     return hits[0]
@@ -35,114 +36,157 @@ def find_one(pattern):
 def psf_pattern(band):
     return DIR_PSFS + f'*{band.lower()}_psf.fits'  # '*f606w_psf.fits' does not match 'f606wu_psf.fits'
 
-method = 'pypher'
-pypher_r = PYPHER_R
+def sci_image(band):
+    # sky-subtracted images live in DIR_OUTPUT, raw ones in DIR_IMAGES; match the band token exactly
+    dir_sci = DIR_IMAGES if SKYEXT == '' else DIR_OUTPUT
+    return find_one(os.path.join(dir_sci, f'*_{band}_*sci{SKYEXT}.fits*'))
 
-oversample = OVERSAMPLE
 outdir = DIR_PSFS
 if not os.path.exists(outdir):
     os.mkdir(outdir)
+if not os.path.exists(DIR_KERNELS):
+    os.mkdir(DIR_KERNELS)
 plotdir = os.path.join(outdir,'../diagnostics/')
 if not os.path.exists(plotdir):
     os.mkdir(plotdir)
 
 target_filter = MATCH_BAND
 image_dir = DIR_OUTPUT
-print('target filter',target_filter)
-hdr = fits.getheader(find_one(os.path.join(DIR_OUTPUT, f'*_{target_filter}_*sci{SKYEXT}.fits*')))
+print('target filter', target_filter)
+# hdr = fits.getheader(glob.glob(os.path.join(DIR_OUTPUT, f'*{target_filter}*sci{SKYEXT}.fits*'))[0])
+hdr = fits.getheader(sci_image(target_filter))
 
-window = SplitCosineBellWindow(alpha=ALPHA, beta=BETA)
 
+### Make ePSFs
 use_filters = [MATCH_BAND] + [f for f in FILTERS if f != MATCH_BAND]
+
 for pfilt in use_filters:
+
+    psfname = os.path.join(DIR_PSFS, f'{pfilt}_psf.fits')
+    if not OVERWRITE and os.path.exists(psfname):
+        print(f'{pfilt} kernel already exists, will not overwrite.\n'
+              'Check OVERWRITE param in config if this is not the desired effect.')
+        continue
+
     print()
     print(f'Finding stars for {pfilt}...')
-    filename = find_one(os.path.join(DIR_OUTPUT, f'*_{pfilt}_*sci{SKYEXT}.fits*'))
+    filename = sci_image(pfilt)
     suffix = '.fits' + filename.split('.fits')[-1]
     starname = filename.replace(suffix, '_star_cat.fits').replace(DIR_OUTPUT, DIR_PSFS)
     outname = os.path.join(DIR_PSFS, f'{pfilt}.fits')
 
-    if len(glob.glob(psf_pattern(pfilt))) > 0:
-        print(f'PSFs already exist for {pfilt} -- skipping!')
-        if pfilt == target_filter:
-            target_psf = fits.getdata(find_one(psf_pattern(target_filter)))
+    # if len(glob.glob(DIR_PSFS+'*'+pfilt.lower()+'*'+'psf.fits')) > 0:
+    #     print(f'PSFs already exist for {pfilt} -- skipping!')
+    #     if pfilt == target_filter:
+    #         target_psf = fits.getdata(glob.glob(DIR_PSFS+'*'+target_filter.lower()+'*'+'psf.fits')[0])
 
-    else:
-        print(filename)
-        print(starname)
+    print(filename)
+    print(starname)
 
-        peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir, label=pfilt, zp=PHOT_ZP[pfilt],
-                                  exclude_positions=PSF_EXCLUDE_POSITIONS)
+    cutout_size = PSF_DICT['cutout_size'][pfilt]
+    range = PSF_DICT['range'][pfilt]
+    threshold_max = PSF_DICT['threshold_max'][pfilt]
+    mag_lim = PSF_DICT['mag_lim'][pfilt]
+    snr_lim = PSF_DICT['snr_lim'][pfilt]
+    sigma = PSF_DICT['sigma'][pfilt]
+    npeaks = PSF_DICT['npeaks'][pfilt]
+    aper_scale = PSF_DICT['aper_scale'][pfilt]
+    try:
+        radii = PSF_DICT['radii'][pfilt]
+    except:
+        radii = np.array([0.5,1.,2.,4.,7.5]) * aper_scale
+    print(f"apertures={radii}")
 
-        print(f'Found {len(peaks)} bright sources')
+    showme = False
 
-        snr_lim = 1000
-        if 'wu_' in filename:
-            snr_lim = 10
-        sigma = 2.8 #if pfilt in ['f090w'] else 4.0
-        showme=False
-
-        maglim = MAGLIM
-        ok = (peaks['mag'] > maglim[0]) & ( peaks['mag'] < maglim[1] )
-        ra, dec, ids = peaks['ra'][ok], peaks['dec'][ok], peaks['id'][ok]
-
-        print(f'Processing PSF...')
-        psf = PSF(image=filename, x=ra, y=dec, ids=ids, pixsize=101)
-        psf.center()
-        psf.measure()
-        psf.select(snr_lim=snr_lim, dshift_lim=3, mask_lim=0.99, showme=showme, nsig=30)
-        print(f'AA Number of OK STAMPS: {np.sum(psf.ok)}')
-        psf.stack(sigma=sigma)
-        psf.select(snr_lim=snr_lim, dshift_lim=3, mask_lim=0.4, showme=True, nsig=30)
-        psf.save(outname.replace('.fits',''))
-
-        psfmodel = renorm_psf(psf.psf_average, filt=pfilt)
-        fits.writeto('_'.join([outname.replace('.fits',''), 'psf_norm.fits']), np.array(psfmodel),overwrite=True)
-
-        imshow(psf.data[psf.ok],nsig=50,title=psf.cat['id'][psf.ok])
-        print(f'PRECOG NUMBER OF OK STAMPS: {np.sum(psf.ok)}')
-        plt.savefig(outname.replace('.fits','_stamps_used.pdf').replace(outdir,plotdir),dpi=300)
-        show_cogs([psf.psf_average],title=pfilt, label=['oPSF'],outname=plotdir+pfilt)
-        plots=glob.glob(outdir+'*.pdf')
-        plots+=glob.glob(outdir+'*_cat.fits')
-        for plot in plots:
-            os.rename(plot,plot.replace(outdir,plotdir))
-
-        filt_psf = np.array(psf.psf_average)
-        if pfilt == MATCH_BAND:
-            target_psf = filt_psf
+    peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir,
+        label=pfilt, zp=PHOT_ZP[pfilt], range=range, radii=radii,
+        threshold_max=threshold_max, mag_lim=mag_lim, npeaks=npeaks,
+        exclude_positions=PSF_EXCLUDE_POSITIONS)
     
-    psfname = find_one(psf_pattern(pfilt))
-    outname = DIR_KERNELS+os.path.basename(psfname).replace('psf','kernel')
+    print(f'Found {len(peaks)} bright sources')
+
+    maglim = MAGLIM
+    ok = (peaks['mag'] > maglim[0]) & ( peaks['mag'] < maglim[1] )
+    ra, dec, ids = peaks['ra'][ok], peaks['dec'][ok], peaks['id'][ok]
+
+    print(f'Processing PSF...')
+    pixsize=int(cutout_size/PIXEL_SCALE)
+    if pixsize % 2 == 0: pixsize+=1
+    if pixsize < 101: pixsize=101
+    psf = PSF(image=filename, x=ra, y=dec, ids=ids, pixsize=pixsize, pixelscale=PIXEL_SCALE)
+    psf.center()
+    psf.measure()
+    psf.select(snr_lim=snr_lim, dshift_lim=3, mask_lim=0.99, showme=showme, nsig=30)
+    psf.stack(sigma=sigma)
+    # psf.select(snr_lim=snr_lim, dshift_lim=3, mask_lim=0.4, showme=True, nsig=30)
+    psf.save(outname.replace('.fits',''))
+
+    psfmodel = renorm_psf(psf.psf_average, filt=pfilt, dir_config=PATH_CONFIG)
+    fits.writeto('_'.join([outname.replace('.fits',''), 'psf_norm.fits']), np.array(psfmodel),overwrite=True)
+    imshow(psf.data[psf.ok],nsig=50,title=psf.cat['id'][psf.ok].data)
+    plt.savefig(outname.replace('.fits','_stamps_used.pdf').replace(outdir,plotdir),dpi=300)
+    show_cogs([psf.psf_average],title=pfilt, label=['oPSF'],outname=plotdir+pfilt)
+    plots=glob.glob(outdir+'*.pdf')
+    plots+=glob.glob(outdir+'*_cat.fits')
+    plots+=glob.glob(outdir+'*_loc.reg')
+    for plot in plots:
+        os.rename(plot,plot.replace(outdir,plotdir))
+    
+
+### Make matching kernels
+for pfilt in use_filters:
+    if pfilt == MATCH_BAND:
+        continue
+
+    psfname = os.path.join(DIR_PSFS, f'{pfilt}_psf.fits')
+    outname = psfname.replace('psf','kernel').replace(DIR_PSFS, DIR_KERNELS)
+    if not OVERWRITE and os.path.exists(outname):
+        print(f'{pfilt} kernel already exists, will not overwrite.\n'
+              'Check OVERWRITE param in config if this is not the desired effect.')
+        continue
+
+    target_psf = fits.getdata(os.path.join(DIR_PSFS, f'{target_filter.lower()}_psf.fits'))
 
     filt_psf = fits.getdata(psfname)
+
+    method = PSF_DICT['method'][pfilt]
+    oversample = PSF_DICT['oversample'][pfilt]
+    reg_val = PSF_DICT['lambda'][pfilt]
+    penalty = PSF_DICT['penalty'][pfilt]
+    alpha = PSF_DICT['alpha'][pfilt]
+    beta = PSF_DICT['beta'][pfilt]
+
     if oversample > 1:
         print(f'Oversampling PSF by {oversample}x...')
         filt_psf = zoom(filt_psf, oversample)
-        if pfilt == MATCH_BAND:
-            target_psf = zoom(target_psf, oversample)
+        target_psf = zoom(target_psf, oversample)
 
     print(f'Normalizing PSF to unity...')
     filt_psf /= filt_psf.sum()
+    target_psf /= target_psf.sum()
 
-    if pfilt == MATCH_BAND:
-        target_psf /= target_psf.sum()
-        continue
-    
     print(f'Building {pfilt}-->{MATCH_BAND} kernel...')
     assert filt_psf.shape == target_psf.shape, f'Shape of filter psf ({filt_psf.shape}) must match target psf ({target_psf.shape})'
-    if method == 'pypher':
-        fits.writeto(DIR_KERNELS+'psf_a.fits',filt_psf,header=hdr,overwrite=True)
-        fits.writeto(DIR_KERNELS+'psf_b.fits',target_psf,header=hdr,overwrite=True)
-        os.system(f'pypher {DIR_KERNELS}psf_a.fits {DIR_KERNELS}psf_b.fits {DIR_KERNELS}kernel_a_to_b.fits -r {pypher_r:.3g}')
-        kernel = fits.getdata(DIR_KERNELS+'kernel_a_to_b.fits')
-        os.remove(DIR_KERNELS+'psf_a.fits')
-        os.remove(DIR_KERNELS+'psf_b.fits')
-        os.remove(DIR_KERNELS+'kernel_a_to_b.fits')
-        os.remove(DIR_KERNELS+'kernel_a_to_b.log')
+    if method == 'regz':
+        print(pfilt, penalty)
+        kernel = make_wiener_kernel(filt_psf, target_psf, regularization=reg_val, penalty=penalty)
+        # fits.writeto(DIR_KERNELS+'psf_a.fits',filt_psf,header=hdr,overwrite=True)
+        # fits.writeto(DIR_KERNELS+'psf_b.fits',target_psf,header=hdr,overwrite=True)
+        # os.system(f'pypher {DIR_KERNELS}psf_a.fits {DIR_KERNELS}psf_b.fits {DIR_KERNELS}kernel_a_to_b.fits -r {pypher_r:.3g}')
+        # kernel = fits.getdata(DIR_KERNELS+'kernel_a_to_b.fits')
+        # os.remove(DIR_KERNELS+'psf_a.fits')
+        # os.remove(DIR_KERNELS+'psf_b.fits')
+        # os.remove(DIR_KERNELS+'kernel_a_to_b.fits')
+        # os.remove(DIR_KERNELS+'kernel_a_to_b.log')
 
+    elif method == 'window':
+        window = SplitCosineBellWindow(alpha=alpha, beta=beta)
+        kernel = make_kernel(filt_psf, target_psf, window=window)
+    
     else:
-        kernel =  create_matching_kernel(filt_psf, target_psf, window=window)
+        print("PSF_DICT['method'] must be 'regz' or 'window'. See config.")
+        raise
 
     if oversample > 1:
         kernel = block_reduce(kernel,block_size=oversample, func=np.sum)
@@ -160,7 +204,6 @@ target_psf /= target_psf.sum()
 
 print(f'Plotting kernel checkfile...')
 for i, pfilt in enumerate(use_filters[1:]):
-    # if pfilt.upper() not in ('F444W','F410M'): continue
 
     print(DIR_PSFS)
     print(pfilt.lower())
@@ -202,10 +245,17 @@ for i, pfilt in enumerate(use_filters[1:]):
     fr,fpf,fpt = plot_profile(filt_psf,target_psf)
     plt.plot(fr*PIXEL_SCALE, fpf/fpt)
     plt.ylim(0.95,1.05)
-    if method == 'pypher':
-        plt.title('pypher r={}'.format(pypher_r))
-    else:
-        plt.title('alpha={}, beta={}'.format(ALPHA, BETA))
+
+    method = PSF_DICT['method'][pfilt]
+    reg_val = PSF_DICT['lambda'][pfilt]
+    penalty = PSF_DICT['penalty'][pfilt]
+    alpha = PSF_DICT['alpha'][pfilt]
+    beta = PSF_DICT['beta'][pfilt]
+    if method == 'regz':
+        plt.title(f'Wiener: $\\lambda={reg_val}$, {penalty}')
+    elif method == 'window':
+        plt.title(f'Window: $\\alpha={alpha}$, $\\beta={beta}$')
+
     plt.axvline(x=0.16,ls=':')
     plt.xlabel('radius arcsec')
     plt.ylabel('ee_psf_conv / ee_psf_target')

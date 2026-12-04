@@ -1,18 +1,82 @@
 # Compute background
 import enum
 from typing import OrderedDict
-from astropy.stats import sigma_clipped_stats
 import numpy as np
+from sedpy import observate
 import sep
 import os
-from astropy.io import fits
+import re
+from astropy.io import fits, ascii
+from astropy.stats import sigma_clipped_stats
 import astropy.units as u
 from astropy.coordinates import SkyCoord
+from astropy.wcs import WCS, utils
+from astropy.table import Table
+from astropy.time import Time
+from astropy.nddata import Cutout2D
+from astropy.utils.exceptions import AstropyUserWarning
+from astroquery.mast import Observations
+from regions import (Regions, PixCoord, PolygonPixelRegion,
+                     CirclePixelRegion, RectanglePixelRegion)
+from shapely.geometry import Point, Polygon
+from shapely.affinity import rotate as srotate
+from shapely.ops import unary_union
+from photutils.centroids import centroid_2dg
+from scipy.ndimage import (label, rotate, gaussian_filter, 
+                           binary_dilation, generate_binary_structure)
+from skimage.draw import polygon as sk_polygon
+from skimage import measure
 import matplotlib.pyplot as plt
-
+from collections import Counter
+import glob
+from tqdm import tqdm
+import warnings
 import sys
 
-PIXEL_SCALE=-99
+script_path = os.path.dirname(os.path.abspath(__file__))
+data_path = os.path.normpath(os.path.join(script_path, '../config/'))
+
+PIXEL_SCALE = 0.04
+
+# only filters in EAzY are included
+FILTERS_UVIS = ['F218WU','F225WU','F275WU','F336WU','F390WU','F438WU','F475WU','F475XU',
+                'F200LPU','F555WU','F350LPU','F606WU','F625WU','F645NU','F657NU','F665NU',
+                'F673NU','F600LPU','F775WU','F814WU']
+FILTERS_ACS = ['F435W','F475W','F555W','F606W','F625W','F775W','F814W','F850LP']
+FILTERS_WFC = ['F098M','F105W','F110W','F125W','F128N','F130N','F132N','F139M','F140W','F160W']
+HST_FILTERS = FILTERS_UVIS + FILTERS_ACS + FILTERS_WFC
+
+SW_FILTERS = ['F070W','F090W','F115W','F140M','F150W2','F150W','F162M','F164N','F182M',
+              'F187N','F200W','F210M','F212N']
+LW_FILTERS = ['F070W','F090W','F115W','F140M','F150W2','F150W','F162M','F164N','F182M',
+              'F187N','F200W','F210M','F212N','F250M','F277W','F300M','F322W2','F323N',
+              'F335M','F356W','F360M','F405N','F410M','F430M','F444W','F460M','F466N',
+              'F470N','F480M']
+
+FILTERS_NIRISS = ['F090WN','F115WN','F140MN','F150WN','F158MN','F200WN','F277WN',
+                  'F356WN','F380MN','F430MN','F444WN','F480MN']
+
+WEBB_FILTERS = SW_FILTERS + LW_FILTERS + FILTERS_NIRISS
+FILTERS = HST_FILTERS + WEBB_FILTERS
+FILTERS = [filt.lower() for filt in FILTERS]
+
+# filterlist = [f'wfc3_uvis_{filt.lower()[:-1]}' for filt in FILTERS_UVIS]
+# filterlist += [f'acs_wfc_{filt.lower()}' for filt in FILTERS_ACS]
+# filterlist += [f'wfc3_ir_{filt.lower()}' for filt in FILTERS_WFC]
+# filterlist += [f'jwst_{filt.lower()}' for filt in WEBB_FILTERS]
+
+# filt_obs = np.array(observate.load_filters(filterlist))
+# pivots = {filt: np.round(fo.wave_pivot, 0) for filt, fo 
+#           in zip(FILTERS, filt_obs)}
+
+PATH_SW_ENERGY = os.path.join(data_path, 'Encircled_Energy_SW_ETCv2.txt')
+PATH_LW_ENERGY = os.path.join(data_path, 'Encircled_Energy_LW_ETCv2.txt')
+PATH_WFC_ENERGY = os.path.join(data_path, 'Encircled_Energy_WFC3_ETCv2.txt')
+PATH_ACS_ENERGY = os.path.join(data_path, 'Encircled_Energy_ACS_ETCv2.txt')
+PATH_UVIS_ENERGY = os.path.join(data_path, 'Encircled_Energy_UVIS_ETCv2.txt')
+PATH_NIRISS_ENERGY = os.path.join(data_path, 'Encircled_Energy_NIRISS_ETCv2.txt')
+PIVOT_TRANSLATE = os.path.join(data_path, 'pivots.translate')
+
 
 def to_native_byteorder(arr):
     swapped = arr.byteswap()
@@ -20,11 +84,13 @@ def to_native_byteorder(arr):
 
 def compute_background(raw_img, mask, BACKTYPE, BACKPARAMS, DIR_OUTPUT=None, NICKNAME=None, HEADER=None):
     if BACKTYPE == 'VAR':
-        bkg = sep.Background(to_native_byteorder(raw_img), mask=mask, **BACKPARAMS)
+        raw_img = raw_img.astype(raw_img.dtype.newbyteorder('='))
+        bkg = sep.Background(raw_img, mask=mask, **BACKPARAMS)
         back = bkg.back()
         print(f'    Removing background with variable background')
     if BACKTYPE == 'GLOBAL':
-        bkg = sep.Background(to_native_byteorder(raw_img), mask=mask, **BACKPARAMS)
+        raw_img = raw_img.astype(raw_img.dtype.newbyteorder('='))
+        bkg = sep.Background(raw_img, mask=mask, **BACKPARAMS)
         back = bkg.globalback
         print(f'    Removing background with global background')
     elif BACKTYPE == 'MED':
@@ -57,7 +123,7 @@ def fit_apercurve(stats, plotname=None, pixelscale=PIXEL_SCALE, stat_type=['ksnm
     py1 = []
     psizes = []
     for size in stats:
-        if size in ('Naper', 'positions', 'medwht'):
+        if size in ('Naper', 'positions', 'medwht', 'apercurve'):
             continue
         if size == -1:
             py1.append([stats[size][stype] for stype in stat_type])
@@ -77,7 +143,7 @@ def fit_apercurve(stats, plotname=None, pixelscale=PIXEL_SCALE, stat_type=['ksnm
     p, pcov, s = {}, {}, {}
     for i, st in enumerate(stat_type):
         def func(N, a, b):
-            s = py[0, i]
+            s = py1[0, i]
             return s * a * N**b
         s[st] = py1[0, i]
         p[st], pcov[st] = curve_fit(func, N, py[:,i], p0=init)
@@ -89,7 +155,7 @@ def fit_apercurve(stats, plotname=None, pixelscale=PIXEL_SCALE, stat_type=['ksnm
         fig, ax = plt.subplots(figsize=(5, 5))
         for i, st in enumerate(stat_type):
             def func(N, a, b):
-                s = py[0, i]
+                s = py1[0, i]
                 return s * a * N**b
             ax.scatter(psizes, py[:,i])
 
@@ -105,7 +171,7 @@ def fit_apercurve(stats, plotname=None, pixelscale=PIXEL_SCALE, stat_type=['ksnm
 
         ax.legend(fontsize=15)
         ax.set(xlim=(0, 1.1*px[-1]))
-        ax.set(xlabel='Aperture Diam (\")', ylabel='$\sigma_{\\rm NMAD}$')
+        ax.set(xlabel='Aperture Diam (arcsec)', ylabel='$\\sigma_{\\rm NMAD}$')
         fig.tight_layout()
         fig.savefig(plotname)
 
@@ -128,7 +194,7 @@ def hist_points(x, bins=None, weights=None):
     return bin_centers, bin_widths, counts, count_unc
 
 # Empty Apertures
-def empty_apertures(img, wht, segmap, N=1E6, aper=[0.35, 0.7, 2.0], pixscl=PIXEL_SCALE, plotname=None, zpt_factor=1.):
+def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=PIXEL_SCALE, plotname=None, zpt_factor=1.):
     from alive_progress import alive_bar
     import numpy as np
     import scipy.stats as stats
@@ -138,12 +204,21 @@ def empty_apertures(img, wht, segmap, N=1E6, aper=[0.35, 0.7, 2.0], pixscl=PIXEL
     from photutils.aperture import CircularAperture, aperture_photometry
     from astropy.modeling import models, fitting
 
-    from config import TARGET_ZP, SCI_APER
+    if pixscl <= 0:
+        print("Positive pixel scale required")
+        raise
+
+    try:
+        from config import TARGET_ZP, SCI_APER
+    except:
+        TARGET_ZP = 28.9
+        SCI_APER = aper[-1]
 
     img*=zpt_factor
 
     aper = np.array(aper)
     aperrad = aper / 2. / pixscl # diam sky to rad pix
+    print(aperrad)
     maxaper = int(aperrad[aper==SCI_APER][0]) + 1
 
     size = np.shape(img)
@@ -189,6 +264,8 @@ def empty_apertures(img, wht, segmap, N=1E6, aper=[0.35, 0.7, 2.0], pixscl=PIXEL
     aperstats = OrderedDict()
     aperstats[-1] = {}
     clean_img = img[(wht>0) & (segmap==0) & (~np.isnan(img))].flatten()
+    del img
+    del wht
 
     print('Sigma clipping...')
     klip_clean_img = sigma_clip(clean_img,masked=False)
@@ -240,7 +317,7 @@ def empty_apertures(img, wht, segmap, N=1E6, aper=[0.35, 0.7, 2.0], pixscl=PIXEL
         colors = plt.get_cmap('rainbow', len(aper))
 
         fig2, axes2 = plt.subplots(ncols=2, figsize=(10,5))
-        axes2[0].set(xlabel='aperture diameter (arcsec)', ylabel='Depth (AB; $\sigma_{\\rm NMAD}$)')
+        axes2[0].set(xlabel='aperture diameter (arcsec)', ylabel='Depth (AB; $\\sigma_{\\rm NMAD}$)')
         axes2[1].set(xlabel='aperture diameter (arcsec)', ylabel='Sky (Flux; median)')
 
         fig3, ax3 = plt.subplots()
@@ -253,7 +330,6 @@ def empty_apertures(img, wht, segmap, N=1E6, aper=[0.35, 0.7, 2.0], pixscl=PIXEL
         aperstats[diam] = {}
 
         aperstats[diam]['phot'] = phot
-        ax = axes[i+1]
 
         phot = phot[~(np.isnan(phot) | (phot==0))]
         print(f'Running statistics on {len(phot)} good measurements')
@@ -294,6 +370,7 @@ def empty_apertures(img, wht, segmap, N=1E6, aper=[0.35, 0.7, 2.0], pixscl=PIXEL
         aperstats[diam]['interquart_68'] = pc[2] - pc[1] # 68pc
 
         if plotname is not None:
+            ax = axes[i+1]
             ax.errorbar(bin_centers, counts, xerr=bin_widths/2., yerr=count_unc, fmt='o', c='grey')
             # # ax.hist(clean_img_neg, bins=bins, color='grey', histtype='step', density=True, label=f'1px kstd_neg:{aperstats[-1]["kstd_neg"]:2.2f}')
             ax.plot(px, gmodel(px), c=colors(i), label=f'{diam:2.2f}\" std: {gmodel.stddev.value:2.2f} ksnmad: {ksnmad:2.2f}')
@@ -355,46 +432,78 @@ def measure_cog(sci_cutout, pos):
 
     return radii, cog
 
+
+def get_ee(filt, dir_config=None):
+    IMPORT_NAMES = ("SW_FILTERS", "LW_FILTERS", "FILTERS_WFC", "FILTERS_ACS", "FILTERS_UVIS",
+                        "FILTERS_NIRISS", "PATH_SW_ENERGY", "PATH_LW_ENERGY", "PATH_WFC_ENERGY",
+                        "PATH_ACS_ENERGY", "PATH_UVIS_ENERGY", "PATH_NIRISS_ENERGY")
+    
+    if dir_config is not None:
+        sys.path.append(dir_config)
+        import config
+        g = globals()
+        for name in IMPORT_NAMES:
+            if hasattr(config, name):
+                g[name] = getattr(config, name)
+            # else:
+            #     print(f'WARNING: {name} is missing from config, falling back to default!')
+
+    from astropy.io import ascii
+    filt = filt.upper()
+    # Check if filter is valid and get correction term
+    if filt in SW_FILTERS:
+        encircled = ascii.read(PATH_SW_ENERGY)
+    elif filt in LW_FILTERS:
+        encircled = ascii.read(PATH_LW_ENERGY)
+    elif filt in FILTERS_WFC:
+        encircled = ascii.read(PATH_WFC_ENERGY)
+    elif filt in FILTERS_ACS:
+        encircled = ascii.read(PATH_ACS_ENERGY)
+    elif filt in FILTERS_UVIS:
+        filt = filt[:-1]
+        encircled = ascii.read(PATH_UVIS_ENERGY)
+    elif filt in FILTERS_NIRISS:
+        filt = filt[:-1]
+        encircled = ascii.read(PATH_NIRISS_ENERGY)
+    else:
+        print(f'{filt} is NOT a valid filter!')
+        encircled = None
+
+    # filt is now the table's column name: upper case, without the U/N instrument suffix
+    return encircled, filt
+
 # Compute COG for PSF
-def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=None, norm_rad=1.0):
+def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=None, norm_rad=1.0, dir_config=None):
+    if pixel_scale is None: pixel_scale = PIXEL_SCALE
+
     pos = np.shape(psfmodel)[0]/2.,  np.shape(psfmodel)[1]/2.
     radii, cog = measure_cog(psfmodel, pos)
     radii *= pixel_scale
 
     if fix_extrapolation:
-        sys.path.append('/Volumes/2TB_Weaver/Projects/Current/UNCOVER/scripts/')
-        from config import SW_FILTERS, LW_FILTERS, PATH_SW_ENERGY, PATH_LW_ENERGY, PIXEL_SCALE, USE_NIRISS, PATH_NIRISS_ENERGY
-        if pixel_scale is None: pixel_scale = PIXEL_SCALE
-        from astropy.io import ascii
-        # Check if filter is valid and get correction term
-        if USE_NIRISS:
-            encircled = ascii.read(PATH_NIRISS_ENERGY)
-            large_rad = encircled['Radius_pix'] * 0.066 # cause they're shipped in pixels
-            large_ee =  encircled[f'EE_{filt}']
-        elif filt in SW_FILTERS:
-            encircled = ascii.read(PATH_SW_ENERGY)
-            large_rad = encircled['aper_radius']
-            large_ee =  encircled[filt]
-        elif filt in LW_FILTERS:
-            encircled = ascii.read(PATH_LW_ENERGY)
-            large_rad = encircled['aper_radius']
-            large_ee =  encircled[filt]
-        else:
-            print(f'{filt} is NOT a valid filter!')
-            return
+        encircled, ee_col = get_ee(filt, dir_config)
+
+        if encircled is None:
+            raise ValueError(f'No encircled-energy table for {filt}')
+
+        large_rad = encircled['aper_radius'] # arcsec
+        large_ee =  encircled[ee_col]
 
         ok = radii<norm_rad
         radii = radii[ok]
         cog = cog[ok]
-        cog *= large_ee[np.argmin(np.abs(large_rad-norm_rad))] / cog[-1]
+        # anchor at norm_rad itself: the NIRCam/WFC3/ACS tables have a 1.0" row, the NIRISS and UVIS ones do not
+        cog *= np.interp(norm_rad, large_rad, large_ee) / cog[-1]
         radii = np.array(list(radii)+list(large_rad[large_rad>norm_rad]))
-        cog = np.array(list(cog)+list(large_ee[large_rad>norm_rad]))
+        cog_norm = np.array(list(cog)+list(large_ee[large_rad>norm_rad]))
+    else:
+        cog_norm = 1. * cog
 
     import scipy.interpolate
-    modcog_norm = scipy.interpolate.interp1d(radii, cog, fill_value = 'extrapolate')
+    modcog_norm = scipy.interpolate.interp1d(radii, cog_norm, fill_value = 'extrapolate')
 
     if nearrad is None:
-        return radii, cog, modcog_norm
+        return radii, cog_norm, modcog_norm
 
     else:
         output = modcog_norm(nearrad)
@@ -402,15 +511,36 @@ def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=No
         return output
 
 def compute_isofluxes(seg_flat, sci_flat):
-    isofluxes = np.zeros(np.max(seg_flat))
-    for idx, val in zip(seg_flat, sci_flat):
-        if idx == 0: continue
-        isofluxes[idx-1] += val
-    return isofluxes
+    # idlist = np.sort(np.unique(seg_flat))
+    # idlist = idlist[idlist>0]
+    # index = np.arange(len(idlist))
+    # isofluxes = np.zeros(len(idlist), dtype=np.float32)
+    # mapping = {ID:ind for ID,ind in zip(idlist, index)}
+    # for idl, val in zip(tqdm(seg_flat), sci_flat):
+    #     if idl <= 0: continue
+    #     idx = mapping[idl]
+    #     isofluxes[idx] += val
+    # return isofluxes
 
-def find_friends(seg):
-    from scipy.ndimage import label
+    """Sum sci_flat over the pixels of each segment ID > 0, in ascending ID order.
+
+    Vectorised with np.bincount; the per-pixel Python loop it replaces took hours on a
+    1e8-pixel segmap. Returns (ids, sums); ids = np.unique(seg_flat[seg_flat > 0]),
+    which source_extract.py checks against the catalog IDs.
+    """
+    src = seg_flat > 0
+    if not src.any():
+        raise ValueError('No positive segment IDs!')
+    ids, inv = np.unique(seg_flat[src].astype(np.int64),
+                         return_inverse=True)
+    sums = np.bincount(inv, weights=sci_flat[src])
+    return ids, sums.astype(np.float32)
+
+def find_friends(seg, grow=False):
     segmask = np.where(seg > 0, 1, 0)
+    if grow:
+        struct = generate_binary_structure(2, 2)
+        segmask = binary_dilation(segmask, struct, 1)
     groups, ngroups = label(segmask)
     ids, idx = np.unique(seg.ravel(), return_index=True)
     idx = idx[ids>0]
@@ -433,13 +563,8 @@ def get_date():
 def get_webbpsf(filt, field='uncover', angle=None, fov=4, og_fov=10, pixscl=None, date=None, output='', jitter_kernel='gaussian', jitter_sigma=None):
     # makes the PSF at og_fov and clips down to fov. Tested with 0.04 "/px
     import webbpsf
-    from astropy.io import fits
-    import numpy as np
-    from scipy import ndimage
-    import os
-    from astropy.io import ascii
 
-    from config import SW_FILTERS, LW_FILTERS, PATH_SW_ENERGY, PATH_LW_ENERGY, PATH_NIRISS_ENERGY
+    from config import SW_FILTERS, LW_FILTERS, PATH_SW_ENERGY, PATH_LW_ENERGY
 
     print(f'{filt} at {fov}" FOV')
 
@@ -493,7 +618,7 @@ def get_webbpsf(filt, field='uncover', angle=None, fov=4, og_fov=10, pixscl=None
     newhdu.writeto(outname+'_orig.fits', overwrite=True)
 
     # rotate and handle interpolation internally; keep k = 1 to avoid -ve pixels
-    rotated = ndimage.rotate(psf, -angle, reshape=False, order=1, mode='constant', cval=0.0)
+    rotated = rotate(psf, -angle, reshape=False, order=1, mode='constant', cval=0.0)
 
     clip = int((og_fov - fov) / 2 / nc.pixelscale)
     rotated = rotated[clip:-clip, clip:-clip]
@@ -531,15 +656,7 @@ def create_circular_mask(h, w, center=None, radius=None):
     return mask
 
 def make_cutout(ra, dec, size, nickname, filters, dir_images, precomp=None, row=None, plot=True, write=True, target_zp=28.9, include_rgb=False, rgb=['f444w', 'f277w', 'f115w'], redshift=-99, matched_pattern='', dir='.'):
-    import astropy.units as u
-    from astropy.coordinates import SkyCoord
-    from astropy.wcs import WCS
-    from astropy.nddata import Cutout2D
     from matplotlib.colors import SymLogNorm
-    import matplotlib.pyplot as plt
-    import glob, sys
-
-    import numpy as np
     np.seterr(all="ignore")
 
     coord = SkyCoord(ra=ra*u.deg, dec=dec*u.deg)
@@ -747,7 +864,7 @@ def get_gaia_radec_at_time(gaia_tbl, date=2015.5, format='decimalyear'):
     return(coord_at_time)
 
 
-def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=None, col2=None, return_idx=False, checkmask=True):
+def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=None, col2=None, return_idx=False, checkmask=True, unique=False, return_sep=False):
     """Quick crossmatching of catalogs, including debug plots.
 
     Parameters
@@ -833,6 +950,18 @@ def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=Non
 
         coord_primary = SkyCoord(coord_primary.ra - dra, coord_primary.dec - ddec)
 
+        if unique:
+            element_counts = Counter(idx[sel_thresh])
+            non_unique_elements = {element for element, count in element_counts.items() if count > 1}
+
+            non_unique_indices = []
+            for i, item in enumerate(idx):
+                if item in non_unique_elements:
+                    non_unique_indices.append(i)
+
+            sel_thresh[non_unique_indices]=False
+
+
         if verbose > 0:
             Nthresh = np.sum(sel_thresh)
             pc = Nthresh / len(cat1) * 100
@@ -863,6 +992,7 @@ def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=Non
         ax[1].axvline(0, ls='dotted', c='k')
         ax[1].axhline(0, ls='dotted', c='k')
         ax[1].set(xlim=(-pthresh, pthresh), ylim=(-pthresh, pthresh), xlabel='arcsec')
+        plt.close()
 
 
     idx1 = np.arange(len(cat1))
@@ -874,6 +1004,9 @@ def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=Non
     print(f'idx2: {len(np.unique(idx2))} unique entires out of {len(idx2)}')
 
     if return_idx:
+        if return_sep:
+            # separation of each matched pair after the median offset was removed, arcsec, aligned with idx1
+            return cat1[idx1], cat2[idx2], idx1, idx2, d2d[sel_thresh].to(u.arcsec).value
         return cat1[idx1], cat2[idx2], idx1, idx2
 
     return cat1[idx1], cat2[idx2]
@@ -886,3 +1019,641 @@ def randomize_segments(fn, ext=0):
 
 
     hdul.writeto(fn.replace('.fits', '_rand.fits'))
+
+
+
+def build_wcs(row):
+
+    h = fits.Header()
+    h['NAXIS']  = 2
+    h['NAXIS1'] = int(row['NAXIS1'])
+    h['NAXIS2'] = int(row['NAXIS2'])
+    h['CRPIX1'] = row['CRPIX1'];  h['CRPIX2'] = row['CRPIX2']
+    h['CRVAL1'] = row['CRVAL1'];  h['CRVAL2'] = row['CRVAL2']
+    h['CD1_1']  = row['CD1_1'];   h['CD1_2']  = row['CD1_2']
+    h['CD2_1']  = row['CD2_1'];   h['CD2_2']  = row['CD2_2']
+    h['CTYPE1'] = 'RA---TAN';     h['CTYPE2'] = 'DEC--TAN'
+    return WCS(h)
+
+def get_corners_sky(wcs, naxis1, naxis2):
+    """Four corners of the detector in sky coords, in order (for a valid polygon)."""
+    pix = np.array([[0,0], [naxis1-1,0], [naxis1-1,naxis2-1], [0,naxis2-1]], dtype=float)
+    return wcs.all_pix2world(pix, 0)   # shape (4,2): [[ra,dec], ...]
+
+def get_pas(rows):
+    """Get position angles using CD matrix for each row in WCS table"""
+    pas = np.full(len(rows), np.nan, dtype=float)
+    for i, row in enumerate(rows):
+        pas[i] = np.round((np.rad2deg(np.arctan2(-row['CD1_2'], row['CD1_1'])) + 360.0) % 360.0, 1)
+    
+    return pas
+
+def get_epoch(row, filt):
+    if filt.upper() in WEBB_FILTERS:
+        epoch = Time(row['DATE-AVG'])
+
+    else:
+        if filt.upper() in FILTERS_WFC:
+            inst = 'WFC3/IR'
+            prov = 'CALWF3'
+        elif filt.upper() in FILTERS_UVIS:
+            inst = 'WFC3/UVIS'
+            prov = 'CALWF3'
+            filt = filt[:-1]
+        elif filt.upper() in FILTERS_ACS:
+            inst = 'ACS/WFC'
+            prov = 'CALACS'
+
+        # obs_id = f'{row['FILE'].split('_')[0][:-3]}{extension}'
+        obs_id = f'{row['FILE']}*'
+        try:
+            obs_table = Observations.query_criteria(obs_collection='HST', instrument_name=inst, 
+                                                    provenance_name=prov, filters=filt.upper(),
+                                                    obs_id=obs_id)
+        except:
+            print(obs_id)
+            raise
+        epoch = Time(np.mean([np.min(obs_table['t_min']), 
+                              np.max(obs_table['t_max'])]), 
+                     format='mjd')
+    
+    return epoch
+    
+
+
+def build_master_wcs(df, wcss, pixel_scale_arcsec=2.0):
+    """
+    Tangent-plane WCS covering all exposures.
+    pixel_scale_arcsec: resolution of the coverage map.
+    2"/px is usually fine — you only need footprint accuracy, not science accuracy.
+    """
+    all_corners = []
+    for row, wcs in zip(df, wcss):
+        corners = get_corners_sky(wcs, int(row['NAXIS1']), int(row['NAXIS2']))
+        all_corners.append(corners)
+    all_corners = np.vstack(all_corners)   # (4*N, 2)
+
+    ra_all, dec_all = all_corners[:, 0], all_corners[:, 1]
+
+    # Handle RA wrap-around (fields straddling 0/360)
+    if ra_all.max() - ra_all.min() > 180:
+        ra_all = np.where(ra_all > 180, ra_all - 360, ra_all)
+
+    ra0  = (ra_all.min()  + ra_all.max())  / 2
+    dec0 = (dec_all.min() + dec_all.max()) / 2
+    ps   = pixel_scale_arcsec / 3600.0    # degrees per pixel
+
+    # Field size with 5% padding
+    dra  = (ra_all.max()  - ra_all.min())  * np.cos(np.radians(dec0)) / ps
+    ddec = (dec_all.max() - dec_all.min()) / ps
+    nx   = int(np.ceil(dra  * 1.05))
+    ny   = int(np.ceil(ddec * 1.05))
+
+    h = fits.Header()
+    h['NAXIS']  = 2
+    h['NAXIS1'] = nx;    h['NAXIS2'] = ny
+    h['CRPIX1'] = nx/2;  h['CRPIX2'] = ny/2
+    h['CRVAL1'] = ra0 % 360;  h['CRVAL2'] = dec0
+    h['CD1_1']  = -ps;   h['CD1_2']  = 0.0
+    h['CD2_1']  = 0.0;   h['CD2_2']  = ps
+    h['CTYPE1'] = 'RA---TAN';  h['CTYPE2'] = 'DEC--TAN'
+    return WCS(h), nx, ny
+
+
+def build_coverage_map(df, pixel_scale_arcsec=2.0, verbose=False):
+    """
+    Returns:
+        combo_map  : 2D int array (ny, nx)
+        combo_dict : {combo_id: [exp_idx, ...]}
+        master_wcs : WCS of the output grid
+    """
+    wcss = [build_wcs(row) for row in df]
+    master_wcs, nx, ny = build_master_wcs(df, wcss, pixel_scale_arcsec)
+
+    combo_map = np.zeros((ny, nx), dtype=np.int32)
+    combo_dict = {0: []}                    # combo 0 = no coverage
+    combo_inv = {(): 0}                    # reverse: tuple --> id
+    next_id = [1]                        
+
+    def get_or_create(exp_list_tuple):
+        if exp_list_tuple not in combo_inv:
+            cid = next_id[0]
+            combo_inv[exp_list_tuple] = cid
+            combo_dict[cid] = list(exp_list_tuple)
+            next_id[0] += 1
+        return combo_inv[exp_list_tuple]
+
+    for exp_idx, row in enumerate(df):
+        wcs= wcss[exp_idx]
+        sky = get_corners_sky(wcs, int(row['NAXIS1']), int(row['NAXIS2']))
+
+        # Project corners to master pixel coords
+        pix = master_wcs.all_world2pix(sky, 0)
+        cols = pix[:, 0].astype(float)    # x = column
+        rows = pix[:, 1].astype(float)    # y = row
+
+        # Rasterize the polygon
+        rr, cc = sk_polygon(rows, cols, shape=(ny, nx))
+        if rr.size == 0:
+            continue
+
+        # For each unique combo_id currently in the footprint,
+        # append this exposure index and assign a new combo_id
+        current_ids = np.unique(combo_map[rr, cc])
+        for cid in current_ids:
+            mask = combo_map[rr, cc] == cid
+            old_tuple = tuple(combo_dict[cid])
+            new_tuple = old_tuple + (exp_idx,)    # already sorted by construction
+            new_id    = get_or_create(new_tuple)
+            combo_map[rr[mask], cc[mask]] = new_id
+
+        if exp_idx % 50 == 0 and verbose:
+            print(f"  {exp_idx}/{len(df)} exposures, {next_id[0]} unique combinations")
+
+    return combo_map, combo_dict, master_wcs
+
+class CoverageMap:
+    def __init__(self, combo_map, combo_dict, master_wcs, df):
+        self.combo_map = combo_map
+        self.combo_dict = combo_dict
+        self.wcs = master_wcs
+        self.df = df
+
+    def at_pixel(self, col, row):
+        """Return list of exposure indices covering pixel (col, row)."""
+        r = int(round(row));  c = int(round(col))
+        if not (0 <= r < self.combo_map.shape[0] and
+                0 <= c < self.combo_map.shape[1]):
+            return []
+        return self.combo_dict[self.combo_map[r, c]]
+
+    def at_sky(self, ra, dec):
+        """Return list of exposure indices covering sky position (ra, dec)."""
+        col, row = self.wcs.all_world2pix([[ra, dec]], 0)[0]
+        return self.at_pixel(col, row)
+
+    def exposure_rows(self, ra, dec):
+        """Return the CSV rows for exposures covering a sky position."""
+        idx = self.at_sky(ra, dec)
+        return self.df[idx]
+    
+    def at_sky_radius(self, ra, dec, radius_arcsec=5.0):
+        """
+        Return the union of exposure indices whose footprint overlaps
+        any combo_map pixel within radius_arcsec of (ra, dec).
+        """
+        col, row = self.wcs.all_world2pix([[ra, dec]], 0)[0]
+
+        scale_deg = utils.proj_plane_pixel_scales(self.wcs)[0]   # deg/pixel
+        radius_px = radius_arcsec / (scale_deg * 3600.0)
+
+        ny, nx = self.combo_map.shape
+        r0 = max(0, int(np.floor(row - radius_px)))
+        r1 = min(ny, int(np.ceil(row + radius_px)) + 1)
+        c0 = max(0, int(np.floor(col - radius_px)))
+        c1 = min(nx, int(np.ceil(col + radius_px)) + 1)
+
+        if r0 >= r1 or c0 >= c1:
+            return []
+
+        sub = self.combo_map[r0:r1, c0:c1]
+        yy, xx = np.mgrid[r0:r1, c0:c1]
+        dist = np.sqrt((xx - col)**2 + (yy - row)**2)
+        circ_mask = dist <= radius_px
+
+        combo_ids = np.unique(sub[circ_mask])
+        exp_set = set()
+        for cid in combo_ids:
+            exp_set.update(self.combo_dict[cid])
+
+        return sorted(exp_set)
+
+    def exposure_rows_radius(self, ra, dec, radius_arcsec=5.0):
+        idx = self.at_sky_radius(ra, dec, radius_arcsec)
+        return self.df[idx]
+
+    def depth_map(self):
+        """2D array of exposure count per pixel — useful sanity check."""
+        return np.vectorize(lambda cid: len(self.combo_dict[cid]))(self.combo_map)
+
+
+
+def transform_polygon_ordered(polygon_region, scale, pa_deg=0, target_xy=None, original_center=None):
+    """
+    Transforms a polygon region by explicitly scaling FIRST, then rotating, 
+    and finally translating to the mosaic canvas.
+    
+    Parameters:
+        polygon_region: The template PolygonPixelRegion.
+        target_xy: tuple (x, y) target pixel coordinates on the final mosaic.
+        scale: float, scaling factor applied to the template size.
+        pa_deg: float, position angle rotation in degrees (counter-clockwise).
+        original_center: tuple (x, y) of the source PSF's core pixel.
+    """
+
+    x = np.array(polygon_region.vertices.x)
+    y = np.array(polygon_region.vertices.y)
+    
+    # 1. Shift to local origin (0, 0)
+    if original_center is None:
+        orig_x, orig_y = np.mean(x), np.mean(y)
+    else:
+        orig_x, orig_y = original_center
+        
+    x_local = x - orig_x
+    y_local = y - orig_y
+    
+    # 2. RESCALE SIZE FIRST
+    # This adjusts the baseline size of the star core and spikes before rotation
+    x_rescaled = x_local * scale
+    y_rescaled = y_local * scale
+    
+    # 3. ROTATE
+    rad = np.radians(pa_deg)
+    cos_a, sin_a = np.cos(rad), np.sin(rad)
+    
+    x_final = x_rescaled * cos_a - y_rescaled * sin_a
+    y_final = x_rescaled * sin_a + y_rescaled * cos_a
+    
+    # 4. TRANSLATE TO MOSAIC COORDINATES
+    if target_xy is not None:
+        x_final += target_xy[0]
+        y_final += target_xy[1]
+    
+    return PolygonPixelRegion(vertices=PixCoord(x=x_final, y=y_final))
+
+
+# def make_default_masks(thresh=7e-10, psf_path=None, overwrite=True):
+#     if psf_path is None:
+#         psf_path = os.path.join(data_path, 'scattered_light_psfs/')
+    
+#     # Get all scattered light PSFs
+#     psfs = glob.glob(os.path.join(psf_path, f'*.fits'))
+#     for psfname in psfs:
+#         wl = float(os.path.basename(psfname.split('_')[-1].split('micron')[0]))
+#         if 0.6 < wl < 5.0:
+#             regname = os.path.join(psf_path, f'jwst_polygon_mask_{wl:.1f}micron.reg')
+#             if os.path.exists(regname) and not overwrite:
+#                 continue
+
+#             psf = fits.getdata(psfname)
+#             psf = gaussian_filter(psf, sigma=5.0)
+#             psf = psf/psf.sum()
+
+#             # Find contours given threshold
+#             contours = measure.find_contours(psf, thresh)
+
+#             if not contours:
+#                 raise ValueError("No contours found at this threshold. Try lowering the flux_threshold.")
+
+#             main_contour = max(contours, key=len)
+
+#             # Simplify the polygon
+#             simplified_contour = measure.approximate_polygon(main_contour, tolerance=5)
+#             y_coords = simplified_contour[:, 0]
+#             x_coords = simplified_contour[:, 1]
+
+#             vertices = PixCoord(x=x_coords, y=y_coords)
+#             polygon_reg = PolygonPixelRegion(vertices=vertices)
+
+#             polygon_reg.visual['color'] = 'magenta'
+#             polygon_reg.visual['width'] = 2
+#             polygon_reg.meta['text'] = f'{psf.shape[0]/2},{psf.shape[1]/2}'
+#             polygon_reg.meta['text'] += f',thresh = {thresh:.1e}'
+
+#             regions_list = Regions([polygon_reg])
+#             regions_list.write(regname, format='ds9', overwrite=True)
+
+
+# def make_default_mask(thresh=3e-9, wav='2.6', psf_path=None, overwrite=True,
+#                       extend=True, r_core=500, r_trans=1000, extra_length=400):
+#     if psf_path is None:
+#         psf_path = os.path.join(data_path, 'scattered_light_psfs/')
+    
+#     # Get scattered light PSF
+#     psfname = os.path.join(psf_path, f'PSF+scatlight_{wav}micron.fits')
+
+#     regname = os.path.join(data_path, f'jwst_polygon_mask.reg')
+#     if os.path.exists(regname) and not overwrite:
+#         return
+
+#     psf = fits.getdata(psfname)
+#     psf = gaussian_filter(psf, sigma=5.0)
+#     psf = psf/psf.sum()
+#     psf = np.where(psf>=thresh, 1, 0)
+#     bs = generate_binary_structure(2, 2)
+#     psf = binary_dilation(psf, bs, iterations=7).astype(np.int8)
+#     psf = np.pad(psf, pad_width=1, mode='constant', constant_values=0)
+
+#     # Find contours given threshold
+#     contours = measure.find_contours(psf, thresh)
+
+#     if not contours:
+#         raise ValueError("No contours found at this threshold. Try lowering the flux_threshold.")
+
+#     main_contour = max(contours, key=len)
+
+#     # Simplify the polygon
+#     simplified_contour = measure.approximate_polygon(main_contour, tolerance=5)
+#     y_coords = simplified_contour[:, 0]
+#     x_coords = simplified_contour[:, 1]
+
+#     if extend:
+#         # extend star spikes
+#         dx = x_coords - psf.shape[1]/2
+#         dy = y_coords - psf.shape[0]/2
+#         r = np.hypot(dx, dy)
+#         theta = np.arctan2(dy, dx)
+
+#         ramp = np.clip((r - r_core) / (r_trans - r_core), 0, 1)
+#         r_new = r + (extra_length * ramp)
+
+#         x_coords = psf.shape[1]/2 + r_new * np.cos(theta)
+#         y_coords = psf.shape[0]/2 + r_new * np.sin(theta)
+
+#     vertices = PixCoord(x=x_coords, y=y_coords)
+#     polygon_reg = PolygonPixelRegion(vertices=vertices)
+
+#     polygon_reg.visual['color'] = 'magenta'
+#     polygon_reg.visual['width'] = 2
+#     polygon_reg.meta['text'] = f'{psf.shape[0]/2},{psf.shape[1]/2}'
+#     polygon_reg.meta['text'] += f',thresh = {thresh:.1e}'
+
+#     regions_list = Regions([polygon_reg])
+#     regions_list.write(regname, format='ds9', overwrite=True)
+    
+    
+# def get_mask(filter, psf_path=None):
+#     if filter.upper() not in WEBB_FILTERS:
+#         raise ValueError("`get_mask` only works with JWST filters.") 
+#     pivot_wav = pivots[filter.lower()] / 1e4 # convert to um
+#     if psf_path is None:
+#             psf_path = data_path
+
+#     # Get all scattered light PSFs
+#     pregs = glob.glob(os.path.join(psf_path, f'*.reg'))
+
+#     if len(pregs) == 0:
+#         raise FileNotFoundError('Default Regions do not exist, run `make_default_masks` first.')
+
+#     wls = np.zeros(len(pregs), dtype=float)
+#     for ii, reg in enumerate(pregs):
+#         wls[ii] = float(os.path.basename(reg.split('_')[-1].split('micron')[0]))
+    
+#     print(pregs[np.argmin(np.abs(pivot_wav-wls))])
+#     preg = Regions.read(pregs[np.argmin(np.abs(pivot_wav-wls))], format='ds9')[0]
+#     center = [float(cc) for cc in preg.meta['text'].split(',')[:-1]]
+#     return preg, center
+
+
+def build_star_mask(sciname, whtname, gaia_table, wcs_table, outname='', cutout_size=151, 
+                    delta=None, gamma=None, spike_width=None, rank=2, conn=2, niter=None):
+    
+    FILTER_TOKEN = re.compile(r'[-_]f\d{3,4}[a-z]{1,2}\d?_?', re.IGNORECASE)
+    rs = FILTER_TOKEN.search(sciname.lower())
+    if not rs:
+        raise ValueError(f"Filter token not found in '{sciname}'")
+    filt = rs.group(0).lstrip('-_').rstrip('_').lower()
+
+    if gamma is None:
+        if filt.upper() in FILTERS_WFC:
+            gamma = 0.3
+        elif filt.upper() in FILTERS_ACS + FILTERS_UVIS:
+            gamma = 0.4
+        else:
+            gamma = 0.3
+
+    if delta is None:
+        if filt.upper() in FILTERS_WFC:
+            delta = 0.2
+        elif filt.upper() in FILTERS_ACS + FILTERS_UVIS:
+            delta = 0.4
+        else:
+            delta = 0.2
+
+    if spike_width is None:
+        if filt.upper() in FILTERS_WFC:
+            spike_width = 40
+        else:
+            spike_width = 30
+
+    if niter is None:
+        if filt.upper() in HST_FILTERS:
+            niter = 10
+        else:
+            niter = 4
+    
+    hdr = fits.getheader(sciname)
+    wcs = WCS(hdr)
+    img = fits.getdata(sciname)
+    wht = fits.getdata(whtname)
+    neq = np.where(wht<=0, 0., img*np.sqrt(wht))
+    neq = neq.astype(neq.dtype.newbyteorder('='))
+    del wht
+
+    ### Source extract with very little deblending, keep stars together
+    sep.set_extract_pixstack(10000000) # big image...
+    sep.set_sub_object_limit(10000)
+
+    objects, seg = sep.extract(neq, thresh=1.2, deblend_cont=0.9,
+                               deblend_nthresh=4, minarea=200,
+                               segmentation_map=True)
+    del neq
+
+    fits.writeto(f'{outname}_{filt}_seg.fits.gz', seg, header=hdr, overwrite=True)
+    del seg
+    
+    objects = Table(objects)
+    objects['id'] = 1 + np.arange(len(objects), dtype=int)
+
+    detcoords = wcs.pixel_to_world(objects['x'], objects['y'])
+    objects['RA'] = [c.ra for c in detcoords]
+    objects['DEC'] = [c.dec for c in detcoords]
+
+    pixel_scale = utils.proj_plane_pixel_scales(wcs)[0] * 3600
+
+    ### Build WCS lookup object
+    wcstab = Table.read(wcs_table)
+    for key in wcstab.colnames:
+        wcstab.rename_column(key, key.upper())
+    wcstab['EPOCH'] = np.empty(len(wcstab), dtype=object)
+    wcstab['FILE'] = np.strings.slice(wcstab['FILE'], -12)
+    epochdict = dict()
+    
+    for rr, row in enumerate(wcstab):
+        if row['FILE'] not in epochdict.keys():
+            epochdict[row['FILE']] = get_epoch(row, filt).iso
+        
+        wcstab['EPOCH'][rr] = epochdict[row['FILE']]
+
+
+    combo_map, combo_dict, master_wcs = build_coverage_map(wcstab, pixel_scale_arcsec=2.0)
+    cmap = CoverageMap(combo_map, combo_dict, master_wcs, wcstab)
+    
+
+    ### Get normalization of mask for largest star in the field
+    span = np.max([objects['ymax']-objects['ymin'], objects['xmax']-objects['xmin']], axis=0)
+    idx_sorted = np.argsort(span)[::-1]
+    ind = 0
+    bigstar = objects[idx_sorted[ind]]
+    dist = np.hypot((bigstar['RA'] - gaia_table['ra']) * np.cos(np.deg2rad(bigstar['DEC'])),
+                    (bigstar['DEC'] - gaia_table['dec'])) * 3600
+    
+    mag_ref = gaia_table['phot_g_mean_mag'][np.argmin(dist)]
+    while np.min(dist) > 2 or np.ma.is_masked(mag_ref): 
+        print('No Gaia stars within 2 arcsec. You may have selected a big galaxy.')
+        ind += 1
+        bigstar = objects[idx_sorted[ind]]
+        dist = np.hypot((bigstar['RA']-gaia_table['ra'])*np.cos(np.deg2rad(bigstar['DEC'])),
+                        (bigstar['DEC'] - gaia_table['dec'])) * 3600
+        mag_ref = gaia_table['phot_g_mean_mag'][np.argmin(dist)]
+
+    print(bigstar['id'])
+    # print(np.min(dist))
+
+    rows = cmap.exposure_rows(bigstar['RA'], bigstar['DEC'])
+    exp_ref = max(rows['EXPTIME'])
+
+    if filt.upper() in WEBB_FILTERS:
+        pg_reg = Regions.read(os.path.join(data_path, 'jwst_polygon_mask.reg'))[0]
+        mask_center = [float(cc) for cc in pg_reg.meta['text'].split(',')[:-1]]
+
+        spmax = span[idx_sorted[ind]]
+        scale = spmax / np.ptp(pg_reg.vertices.y)
+        # print(spmax)
+
+    elif filt.upper() in HST_FILTERS:
+        pa_ref = get_pas(rows)[np.argmax(rows['EXPTIME'])]
+        if filt.upper() in FILTERS_WFC + FILTERS_UVIS:
+            pa_offset = 45.
+        else:
+            pa_offset = 0.
+        spmax = span[idx_sorted[ind]] / np.cos(np.deg2rad((pa_ref+pa_offset) % 45))
+
+        if filt.upper() not in FILTERS_WFC + FILTERS_UVIS:
+            spmax *= 2
+        else:
+            spmax *= 1.5
+
+        # isophotal radius
+        core_size = np.sqrt(bigstar['npix'] / np.pi)
+        mask_center = [spmax/2, spmax/2]
+
+        core = Point(spmax/2, spmax/2).buffer(core_size)
+
+        corners = [(spmax/2 - spike_width/2, spmax/2 - spmax/2),
+                   (spmax/2 + spike_width/2, spmax/2 - spmax/2),
+                   (spmax/2 + spike_width/2, spmax/2 + spmax/2),
+                   (spmax/2 - spike_width/2, spmax/2 + spmax/2)]
+        spike = Polygon(corners)
+        spike1 = srotate(spike, 0.+pa_offset, (spmax/2, spmax/2))
+        spike2 = srotate(spike, 90.+pa_offset, (spmax/2, spmax/2))
+
+        xv, yv = unary_union([core, spike1, spike2]).exterior.coords.xy
+        pg_reg = PolygonPixelRegion(PixCoord(xv, yv))
+
+        scale = 1
+
+    # pos = np.array(wcs.wcs_world2pix(gaia_table['ra']*u.deg, 
+    #                                  gaia_table['dec']*u.deg, 0)).T
+    
+    # pos = np.array([gaia_table['ra']*u.deg, gaia_table['dec']*u.deg])
+    
+    master_mask = np.zeros(img.shape, dtype=bool)
+    regs = []
+
+    for ii, obj in enumerate(tqdm(gaia_table, f'Processing {filt} star mask')):
+        if (obj['phot_g_mean_mag'] > 19) or np.ma.is_masked(obj['phot_g_mean_mag']): 
+            continue
+        fscale = 10 ** (-0.4 * (obj['phot_g_mean_mag'] - mag_ref))
+
+        # target_center = pos[ii]
+
+        # if (0<target_center[0]<img.shape[1]) and (0<target_center[1]<img.shape[0]):
+        #     cutout = Cutout2D(img, target_center, cutout_size, mode='partial', fill_value=0).data
+        #     if ~np.all((cutout==0) | np.isnan(cutout)):
+        #         with warnings.catch_warnings():
+        #             warnings.simplefilter("error", category=AstropyUserWarning)
+        #             try:
+        #                 x0, y0 = centroid_2dg(cutout)
+        #                 xsh = x0 - (cutout_size / 2) 
+        #                 ysh = y0 - (cutout_size / 2)
+        #             except (ValueError, AstropyUserWarning):
+        #                 xsh = 0 ; ysh = 0
+
+        scl_init = spmax * (max(wcstab['EXPTIME'])/exp_ref) ** delta * fscale ** gamma
+
+        rows = cmap.exposure_rows_radius(obj['ra'], obj['dec'], 
+                                         0.25 * scl_init * pixel_scale)
+
+        if len(rows) == 0: continue
+        pas = get_pas(rows)
+
+        used_pas = []
+        for row, pa in zip(rows, pas):
+            if pa in used_pas: continue
+            ee = row['EXPTIME']
+
+            # if ~np.isfinite(obj['pmra']): obj['pmra'] = 0
+            # if ~np.isfinite(obj['pmdec']): obj['pmdec'] = 0
+            if np.ma.is_masked(obj['pmra']): obj['pmra'] = 0
+            if np.ma.is_masked(obj['pmdec']): obj['pmdec'] = 0
+            epoch = Time(row['EPOCH'])           
+            star_epoch = Time(obj['ref_epoch'], format='decimalyear')
+            # if np.all(np.isfinite([obj['pmra'], obj['pmdec']])):
+
+                # get shift in star RA and Dec using PM from Gaia and observation epochs
+                # epoch = Time(row['EPOCH'])           
+                # star_epoch = Time(f'{obj['ref_epoch']:.0f}-01-01T00:00:00')
+                # dt = (epoch - star_epoch).to(u.yr).value
+
+                # xsh = -1 * dt * (obj['pmra']/1000) / pixel_scale
+                # ysh = dt * (obj['pmdec']/1000) / pixel_scale
+
+                # if obj['phot_g_mean_mag'] < 10.5:
+                #     print(epoch, dt)
+                #     print(xsh, ysh)
+
+
+                # target_center[0] += xsh
+                # target_center[1] += ysh
+
+            coord = SkyCoord(ra=obj['ra']*u.deg, dec=obj['dec']*u.deg,
+                    pm_ra_cosdec=obj['pmra']*(u.mas/u.yr),
+                    pm_dec=obj['pmdec']*(u.mas/u.yr),
+                    obstime=star_epoch,
+                    frame='icrs',
+                    distance=1*u.kpc, radial_velocity=0.*u.km/u.second)
+
+            coord_at_time = coord.apply_space_motion(new_obstime=epoch)
+            target_center = utils.skycoord_to_pixel(coord_at_time, wcs)
+
+            escale = ee / exp_ref
+            scl = scale * (escale ** delta) * (fscale ** gamma)
+
+            sreg = transform_polygon_ordered(pg_reg, scl, pa, target_center,
+                                             original_center=mask_center)
+            regs.append(sreg)
+            smask = sreg.to_mask(mode='center')
+            sll, sls = smask.bbox.get_overlap_slices(shape=master_mask.shape)
+            if sll is not None:
+                master_mask[sll] |= smask.data.astype(bool)[sls]
+
+            used_pas.append(pa)
+
+
+    bigreg = Regions(regs)
+    bigreg.write(f'{outname}_{filt}.reg', overwrite=True, format='ds9')
+
+    fits.writeto(f'{outname}_{filt}_starmask_raw.fits.gz', master_mask.astype(np.int8),
+                 header=hdr, overwrite=True)
+
+    struct = generate_binary_structure(rank, conn)
+    dilated_mask = binary_dilation(master_mask, struct, niter).astype(np.int8)
+
+    fits.writeto(f'{outname}_{filt}_starmask_dilated.fits.gz', dilated_mask,
+                header=hdr, overwrite=True)
+    
+    del master_mask
+    del dilated_mask
+    del objects

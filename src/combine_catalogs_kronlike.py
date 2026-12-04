@@ -3,7 +3,10 @@ from astropy.io import fits
 from astropy.table import Table, hstack, Column, vstack, MaskedColumn
 import numpy as np
 import os, sys, glob
-import sfdmap
+try:
+    from sfdmap2 import sfdmap
+except ImportError:  # the original sfdmap package has the same SFDMap API
+    import sfdmap
 import astropy.units as u
 from astropy.coordinates import SkyCoord
 from astroquery.svo_fps import SvoFps
@@ -12,30 +15,39 @@ import matplotlib.pyplot as plt
 from webb_tools import psf_cog, fit_apercurve, crossmatch
 from astropy.convolution import convolve
 
+import warnings
+from astropy.io.fits.verify import VerifyWarning
+warnings.simplefilter('ignore', category=VerifyWarning)
+
 import sys
 PATH_CONFIG = sys.argv[1]
 sys.path.insert(0, PATH_CONFIG)
 
-from config import FILTERS, DIR_SFD, APPLY_MWDUST, DIR_CATALOGS, DIR_OUTPUT, \
-    MATCH_BAND, PIXEL_SCALE, PHOT_APER, DIR_KERNELS, DIR_PSFS, ZSPEC, \
+from config import FILTERS, DIR_SFD, APPLY_MWDUST, DIR_CATALOGS, DIR_OUTPUT, DIR_IMAGES,\
+    MATCH_BAND, PIXEL_SCALE, PHOT_APER, DIR_KERNELS, DIR_PSFS, ZSPEC, TRANSLATE_FNAME,\
     MAX_SEP, SCI_APER, MAKE_SCIREADY_ALL, TARGET_ZP, ZCONF, ZRA, ZDEC, ZCOL, FLUX_UNIT, \
     PS_WEBB_FLUXRATIO, PS_WEBB_FLUXRATIO_RANGE, PS_WEBB_FILT, PS_WEBB_MAGLIMIT, PS_WEBB_APERSIZE, \
     PS_HST_FLUXRATIO, PS_HST_FLUXRATIO_RANGE, PS_HST_FILT, PS_HST_MAGLIMIT, PS_HST_APERSIZE, \
-    BP_FLUXRATIO, BP_FLUXRATIO_RANGE, BP_FILT, BP_MAGLIMIT, BP_APERSIZE, RA_RANGE, DEC_RANGE, \
+    RA_RANGE, DEC_RANGE, BP_FLUXRATIO, BP_FLUXRATIO_RANGE, BP_FILT, BP_MAGLIMIT, BP_APERSIZE, \
     GAIA_ROW_LIMIT, GAIA_XMATCH_RADIUS, FN_BADWHT, SATURATEDSTAR_MAGLIMIT, SATURATEDSTAR_FILT, \
-    FN_EXTRABAD, EXTRABAD_XMATCH_RADIUS, EXTRABAD_LABEL, PATH_BADOBJECT, \
-    SATURATEDSTAR_APERSIZE, PS_WEBB_USE, PS_HST_USE, GAIA_USE, BADWHT_USE, EXTRABAD_USE, \
-    BP_USE, BADOBJECT_USE, PHOT_USEMASK, PROJECT, VERSION, USE_COMBINED_KRON_IMAGE, KRON_COMBINED_BANDS, \
+    FN_EXTRABAD, EXTRABAD_XMATCH_RADIUS, EXTRABAD_LABEL, PATH_BADOBJECT, SB_SN_LIMIT, SB_APERSIZE, \
+    SB_USE_PHOT, SATURATEDSTAR_APERSIZE, PS_WEBB_USE, PS_HST_USE, GAIA_USE, BADWHT_USE, EXTRABAD_USE, \
+    BP_USE, SB_USE, BADOBJECT_USE, PHOT_USEMASK, PROJECT, VERSION, SKYEXT,\
+    USE_COMBINED_KRON_IMAGE, KRON_MASKBLENDS, KRON_SUBAPER_MAX, FLAG_CLEANED, USE_CLEANED,\
     XCAT_FILENAME, XCAT_NAME, XCAT2_FILENAME, XCAT2_NAME, XCAT3_FILENAME, XCAT3_NAME, \
     ANBP_USE, ANBP_XMATCH_RADIUS, IS_COMPRESSED, ANBP_MIN_NPIX, ANBP_MAX_NPIX, \
     PSF_REF_NAME, EXTERNALSTARS_USE, FN_EXTERNALSTARS, EXTERNALSTARS_XMATCH_RADIUS, REGMASK_USE, FN_REGMASK, \
-    AUTOSTAR_USE, AUTOSTAR_BANDS, AUTOSTAR_XMATCH_RADIUS, AUTOSTAR_NFILT, XCAT_RAD, XCAT2_RAD, XCAT3_RAD
+    AUTOSTAR_USE, AUTOSTAR_BANDS, AUTOSTAR_XMATCH_RADIUS, AUTOSTAR_NFILT, XCAT_RAD, XCAT2_RAD, XCAT3_RAD, \
+    USE_EXPTIME, DETECTION_GROUPS, COVERAGE_USE, COV_FILTS, COV_NBAND, COV_NAME, COV_USE_PHOT, \
+    COVERAGE2_USE, COV2_FILTS, COV2_NBAND, COV2_NAME, COV2_USE_PHOT, \
+    NBANDS_USE, NBANDS_FILTS, NBANDS_NAME, NBANDS2_USE, NBANDS2_FILTS, NBANDS2_NAME, \
+    FLUX_RATIO_USE, FLUX_RATIO_FILTS, FLUX_RATIO_APERSIZE, FILTERS_TO_SKIP, OVERWRITE
 
 
 DET_NICKNAME =  sys.argv[2] #'LW_f277w-f356w-f444w'
 KERNEL = sys.argv[3] #'f444w'
 
-DET_TYPE = 'noise-equal'
+DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
 
 def DIR_KERNEL(band):
@@ -86,16 +98,19 @@ def flux_total(flux_aper, tot_cor):
     # equation 10
     return flux_aper * tot_cor
 
-
-# loop over filters
 KRON_MATCH_BAND = None
 USE_FILTERS = FILTERS
 if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
-    KRON_MATCH_BAND = '+'.join(KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]])
-    if '+' not in KRON_MATCH_BAND:
-        KRON_MATCH_BAND = 'sb-' + KRON_MATCH_BAND
+    # kron_bands = KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]]
+    # if len(kron_bands)<=3:
+    #     KRON_MATCH_BAND = '+'.join(kron_bands)
+    #     if '+' not in KRON_MATCH_BAND:
+    #         KRON_MATCH_BAND = 'sb-' + KRON_MATCH_BAND
+    # else:
+    KRON_MATCH_BAND = 'KRON'
     USE_FILTERS = [KRON_MATCH_BAND, ] + list(FILTERS)
 
+# loop over filters
 for filter in USE_FILTERS:
     filename = os.path.join(FULLDIR_CATALOGS, f'{filter}_{DET_NICKNAME}_K{KERNEL}_PHOT_CATALOG.fits')
     if not os.path.exists(filename):
@@ -107,7 +122,9 @@ for filter in USE_FILTERS:
 
     # rename columns if needed:
     for coln in cat.colnames:
-        if 'RADIUS' in coln or 'APER' in coln or 'FLAG' in coln or 'AUTO' in coln or 'WHT' in coln or 'ISO' in coln:
+        if 'RADIUS' in coln or 'APER' in coln or 'FLAG' in coln or 'AUTO' in coln or 'WHT' in coln or 'ISO' in coln or 'EXP' in coln:
+            if coln in ['FLAG_DEBLEND', 'FLAG_CLEAN']:
+                continue
 
             newcol = f'{filter}_{coln}'.replace('.', '_')
             # print(f'   {cat[coln].name} --> {newcol}')
@@ -161,9 +178,13 @@ outfilename = os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_COMBINED
 # print(maincat.colnames)
 
 if USE_COMBINED_KRON_IMAGE:
-    KRON_MATCH_BAND = '+'.join(KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]])
-    if '+' not in KRON_MATCH_BAND:
-        KRON_MATCH_BAND = 'sb-' + KRON_MATCH_BAND
+    # kron_bands = KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]]
+    # if len(kron_bands)<=3:
+    #     KRON_MATCH_BAND = '+'.join(kron_bands)
+    #     if '+' not in KRON_MATCH_BAND:
+    #         KRON_MATCH_BAND = 'sb-' + KRON_MATCH_BAND
+    # else:
+    KRON_MATCH_BAND = 'KRON'
 else:
     KRON_MATCH_BAND = MATCH_BAND # behaves as usual with a single ref band
 
@@ -179,13 +200,25 @@ mask = ''
 if PHOT_USEMASK:
     mask = '_masked'
 
+KRON_APERS = PHOT_APER
+if (KRON_SUBAPER_MAX is not None) & (KRON_MASKBLENDS):
+    KRON_APERS = KRON_APERS + [KRON_SUBAPER_MAX,]
 
 # Get some static refband stuff
 plotname = os.path.join(FULLDIR_CATALOGS, f'figures/aper_{KRON_MATCH_BAND}_nmad.pdf')
 stats_matchband = np.load(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_{KRON_MATCH_BAND.lower()}_emptyaper_stats.npy'), allow_pickle=True).item()
-p, pcov, sigma1 = fit_apercurve(stats_matchband[KRON_MATCH_BAND], plotname=plotname, stat_type=['fit_std'], pixelscale=PIXEL_SCALE)
-alpha, beta = p['fit_std']
-sig1 = sigma1['fit_std']
+if KRON_MATCH_BAND in stats_matchband.keys():
+    stats_matchband = stats_matchband[KRON_MATCH_BAND]
+# p, pcov, sigma1 = fit_apercurve(stats_matchband[KRON_MATCH_BAND], plotname=plotname, stat_type=['fit_std'], pixelscale=PIXEL_SCALE)
+if 'apercurve' in stats_matchband.keys():
+    alpha = stats_matchband['apercurve']['alpha']
+    beta = stats_matchband['apercurve']['beta']
+    sig1 = stats_matchband['apercurve']['sigma1']
+else:
+    print('Missing apercurve fits; running now but NOT saving')
+    p, pcov, sigma1 = fit_apercurve(stats_matchband, plotname=plotname, stat_type=['fit_std'], pixelscale=PIXEL_SCALE)
+    alpha, beta = p['fit_std']
+    sig1 = sigma1['fit_std']
 wht_ref = maincat[f'{KRON_MATCH_BAND}_SRC_MEDWHT']
 f_ref_auto = maincat[f'{KRON_MATCH_BAND}_FLUX_AUTO{mask}'].copy()
 sel_badkron = (f_ref_auto <= 0) | ~np.isfinite(f_ref_auto)
@@ -197,29 +230,35 @@ maincat['iso_area'] = maincat['tnpix'] * PIXEL_SCALE**2
 maincat['iso_area'].unit = u.arcsec**2
 
 
-# Check if object is really bright in its group, if so then sel_badkron = False
-isofluxes = maincat[f'{KRON_MATCH_BAND}_FLUX_ISO']
-is_dominant = np.ones(len(isofluxes), dtype=bool) # assume dominance. Things without friends should not be flagged as blends.
-import pickle
-assoc = pickle.load(open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_friends.pickle'), 'rb'))
-for i, id in enumerate(maincat['ID']):
-    if len(assoc[id]) == 0: continue # it has no friends :(
-    friends = np.isin(maincat['ID'], assoc[id])
-    is_dominant[i] = np.all(isofluxes[i] > isofluxes[friends])
-kronrad_area = np.pi * (maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}'] * PIXEL_SCALE)**2
+if KRON_MASKBLENDS:
+    # Check if object is really bright in its group, if so then sel_badkron = False
+    isofluxes = maincat[f'{KRON_MATCH_BAND}_FLUX_ISO']
+    is_dominant = np.ones(len(isofluxes), dtype=bool) # assume dominance. Things without friends should not be flagged as blends.
+    has_friends = np.zeros(len(isofluxes), dtype=bool)
+    import pickle
+    assoc = pickle.load(open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_friends.pickle'), 'rb'))
+    for i, id in enumerate(maincat['ID']):
+        if len(assoc[id]) == 0: continue # it has no friends :(
+        has_friends[i] == True
+        friends = np.isin(maincat['ID'], assoc[id])
+        is_dominant[i] = np.all(isofluxes[i] > isofluxes[friends])
+    kronrad_area = np.pi * (maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}'] * PIXEL_SCALE)**2
 
-sel_badkron[(maincat['flag'] > 0)] = True
-sel_badkron[sel_badkron & (kronrad_area < maincat[f'iso_area'])] = False
-sel_badkron[sel_badkron & (is_dominant & (kronrad_area < 1.5*maincat[f'iso_area']))] = False
+    sel_badkron[(maincat['flag'] > 0) | has_friends] = True # blends probably have bad Kron except...
+    sel_badkron[sel_badkron & (kronrad_area < maincat[f'iso_area'])] = False # not dominant but has reasonable Kron
+    sel_badkron[sel_badkron & is_dominant] = False # dominant, Kron is ~fine
+    # sel_badkron[sel_badkron & (is_dominant & (kronrad_area < 1.5*maincat[f'iso_area']))] = False
+
 print(f'Found {np.sum(sel_badkron)} objects with unreliable kron radii (e.g. blends)')
 
+# raise
 for filter in USE_FILTERS:
     relwht = maincat[f'{filter}_SRC_MEDWHT'] / maincat[f'{filter}_MAX_WHT']
     # relwht[~np.isfinite(wht_ref) | np.isnan(wht_ref)] = np.nan
     newcoln = f'{filter}_RELWHT'
     maincat.add_column(Column(relwht, newcoln))
 
-for apersize in PHOT_APER:
+for i_a, apersize in enumerate(PHOT_APER):
     str_aper = str(apersize).replace('.', '_')
 
     # use KRON_MATCH_BAND Kron to correct to total fluxes and ferr
@@ -227,33 +266,65 @@ for apersize in PHOT_APER:
     kronrad_circ = maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}'].copy()
     kronrad = maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS{mask}'].copy()
 
-    f_ref_aper = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{str_aper}'].copy()
+    # f_ref_aper = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{str_aper}'].copy()
+    f_ref_aper = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{str_aper}{mask}'].copy()
 
-    sel_badkron |= np.isnan(f_ref_aper)
-    use_circle = (kronrad_circ < (apersize / PIXEL_SCALE / 2.)) | (f_ref_auto <= f_ref_aper) | sel_badkron # either too small (not flagged) OR not reliable.
+    sel_badkron |= (np.isnan(f_ref_aper)) #| (f_ref_aper <= 0)
+    # f_ref_auto[~np.isfinite(maincat[f'{KRON_MATCH_BAND}_RELWHT'])] = np.nan 
+    # # if you don't have a weight then you don't have a flux_err, so you don't have flux, and so you shouldn't show auto either.
+    # f_ref_auto = np.ma.array(f_ref_auto, mask=~np.isfinite(maincat[f'{KRON_MATCH_BAND}_RELWHT']),
+    #                          fill_value=np.nan)
 
-    kronrad_circ[use_circle] = apersize / PIXEL_SCALE / 2.
-    # print(apersize, np.sum(use_circle), np.min(kronrad_circ), apersize / PIXEL_SCALE / 2.)
-    f_ref_auto[use_circle] = f_ref_aper[use_circle]
-    f_ref_auto[~np.isfinite(maincat[f'{KRON_MATCH_BAND}_RELWHT'])] = np.nan # if you don't have a weight then you don't have a flux_err, so you don't have flux, and so you shouldn't show auto either.
-
-    psffrac_ref_auto = psf_cog(conv_psfmodel, MATCH_BAND.upper(), nearrad = kronrad_circ * PIXEL_SCALE, pixel_scale = PIXEL_SCALE) # in pixels
+    psffrac_ref_auto = psf_cog(conv_psfmodel, MATCH_BAND.upper(), nearrad = kronrad_circ * PIXEL_SCALE, pixel_scale = PIXEL_SCALE, dir_config = PATH_CONFIG) # in pixels
     # F160W kernel convolved MATCH_BAND PSF + missing flux from F160W beyond 2" radius
     f_ref_total = f_ref_auto / psffrac_ref_auto # equation 9
     # if apersize == PHOT_APER[0]:
-    newcoln =f'{KRON_MATCH_BAND}_FLUX_REF_AUTO_APER{str_aper}'
-    maincat.add_column(Column(f_ref_auto, newcoln))
+    # maincat.add_column(MaskedColumn(maincat[f'{KRON_MATCH_BAND}_FLUX_AUTO{mask}'], newcoln, 
+    #                                 mask=bad_auto, fill_value=np.nan))
 
-    min_corr = 1. / psf_cog(conv_psfmodel, MATCH_BAND.upper(), nearrad=(apersize / 2.), pixel_scale = PIXEL_SCALE) # defaults to EE(<R_aper)
+    min_corr = 1. / psf_cog(conv_psfmodel, MATCH_BAND.upper(), nearrad=(apersize / 2.), pixel_scale = PIXEL_SCALE, dir_config = PATH_CONFIG) # defaults to EE(<R_aper)
     tot_corr = f_ref_total / f_ref_aper
 
-    use_circle |= tot_corr < min_corr
-    use_circle |= ~np.isfinite(tot_corr)
     sel_badkron |= ~np.isfinite(tot_corr)
+
+    # if kron rad is bad (e.g. blended), use next largest color aperture as sub
+    # if Aper is largest phot aper, use special substitute aper
+    if (apersize == PHOT_APER[-1]) & (KRON_SUBAPER_MAX is None):
+        kronrad_circ[sel_badkron] = apersize / PIXEL_SCALE / 2.
+        tot_corr[sel_badkron] = min_corr
+        f_ref_auto[sel_badkron] = f_ref_aper[sel_badkron]
+        f_ref_total[sel_badkron] = (f_ref_auto * tot_corr)[sel_badkron]
+    else: 
+        kron_sub = KRON_APERS[i_a+1]
+        kron_sub_str = str(kron_sub).replace('.', '_')
+        kronrad_circ[sel_badkron] = kron_sub / PIXEL_SCALE / 2.
+        auto_sub = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{kron_sub_str}{mask}'].copy()
+        f_ref_auto[sel_badkron] = auto_sub[sel_badkron]
+        psffrac_ref_sub = psf_cog(conv_psfmodel, MATCH_BAND.upper(), nearrad = kronrad_circ * PIXEL_SCALE, pixel_scale = PIXEL_SCALE, dir_config = PATH_CONFIG)
+        f_ref_total[sel_badkron] = (f_ref_auto / psffrac_ref_sub)[sel_badkron]
+        tot_corr[sel_badkron] = (f_ref_total / f_ref_aper)[sel_badkron]
+
+
+    use_circle = (kronrad_circ < (apersize / PIXEL_SCALE / 2.)) | (f_ref_auto <= f_ref_aper) #| sel_badkron # too small, badkron not included anymore
+    use_circle |= tot_corr < min_corr # tot_cor still small
+    use_circle |= ~np.isfinite(tot_corr) # tot_cor still bad
+
+    sel_badkron[use_circle] = False # don't want overlap between flag_kron and use_circle
+    kronrad_circ[use_circle] = apersize / PIXEL_SCALE / 2.
+    # print(apersize, np.sum(use_circle), np.min(kronrad_circ), apersize / PIXEL_SCALE / 2.)
+    f_ref_auto[use_circle] = f_ref_aper[use_circle]
+    bad_auto = (~np.isfinite(f_ref_auto)) | (~np.isfinite(maincat[f'{KRON_MATCH_BAND}_RELWHT']))
+
+    
     tot_corr[use_circle] = min_corr
 
-    kronrad[use_circle] = np.nan #
-    kronrad_circ[use_circle] = np.nan #
+    # kronrad[use_circle] = np.nan #
+    # kronrad_circ[use_circle] = np.nan #
+    # kronrad = np.ma.array(kronrad, mask=use_circle, fill_value=np.nan)
+    # kronrad_circ = np.ma.array(kronrad_circ, mask=use_circle, fill_value=np.nan)
+
+    print(f'Found {np.sum(sel_badkron)} ({np.sum(sel_badkron)/len(sel_badkron)*100:.1f}) objects with unreliable Kron radii (flag_kron==1)')
+    print(f'Found {np.sum(use_circle)} ({np.sum(use_circle)/len(use_circle)*100:.1f}) objects with small Kron radii (use_circle==1)')
 
     # idx = np.argwhere(tot_corr < min_corr)
     # for i in idx:
@@ -265,7 +336,12 @@ for apersize in PHOT_APER:
         print(f'ERROR: A TOTAL CORRECTION IS LESS THAN THE MINIMUM POSSIBLE AT {apersize}')
         raise
 
-    maincat.add_column(MaskedColumn(tot_corr, f'TOTAL_CORR_APER{str_aper}', mask=np.isnan(tot_corr)))
+    newcoln =f'{KRON_MATCH_BAND}_FLUX_REF_AUTO_APER{str_aper}'
+    maincat.add_column(Column(f_ref_auto, newcoln))
+
+    maincat.add_column(Column(tot_corr, f'TOTAL_CORR_APER{str_aper}'))
+    # maincat.add_column(MaskedColumn(tot_corr, f'TOTAL_CORR_APER{str_aper}', mask=np.isnan(tot_corr),
+    #                                 fill_value=np.nan))
 
     sig_ref_aper = sigma_aper(KRON_MATCH_BAND.upper(), wht_ref, apersize) # sig_aper,KRON_MATCH_BAND
     sig_total_ref = sigma_total(sig_ref_aper, tot_corr) # sig_total,KRON_MATCH_BAND
@@ -276,18 +352,24 @@ for apersize in PHOT_APER:
     newcoln =f'{KRON_MATCH_BAND}_FLAG_KRON_APER{str_aper}'
     maincat.add_column(Column(sel_badkron.astype(int), newcoln))
     newcoln =f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC_APER{str_aper}'
-    maincat.add_column(Column(kronrad_circ, newcoln))
+    # maincat.add_column(Column(kronrad_circ, newcoln))
+    maincat.add_column(MaskedColumn(kronrad_circ, newcoln, mask=use_circle,
+                                    fill_value=np.nan))
     newcoln =f'{KRON_MATCH_BAND}_KRON_RADIUS_APER{str_aper}'
-    maincat.add_column(Column(kronrad, newcoln))
+    # maincat.add_column(Column(kronrad, newcoln))
+    maincat.add_column(MaskedColumn(kronrad, newcoln, mask=use_circle, 
+                                    fill_value=np.nan))
     newcoln =f'{KRON_MATCH_BAND}_PSFFRAC_REF_AUTO_APER{str_aper}'
     maincat.add_column(Column(psffrac_ref_auto, newcoln))
     newcoln =f'{KRON_MATCH_BAND}_FLUX_REFTOTAL_APER{str_aper}'
-    maincat.add_column(Column(f_ref_total, newcoln))
+    # maincat.add_column(Column(f_ref_total, newcoln))
+    maincat.add_column(MaskedColumn(f_ref_total, newcoln, mask=~np.isfinite(maincat[f'{KRON_MATCH_BAND}_RELWHT']),
+                                    fill_value=np.nan))
     newcoln =f'{KRON_MATCH_BAND}_FLUXERR_REFTOTAL_MINDIAM{str_aper}'
     maincat.add_column(Column(sig_ref_total, newcoln))
 
-    for filter in USE_FILTERS:
-        f_aper =maincat[f'{filter}_FLUX_APER{str_aper}']
+    for filter in USE_FILTERS:            
+        f_aper = maincat[f'{filter}_FLUX_APER{str_aper}{mask}']
         f_total = flux_total(f_aper, tot_corr)  # f_aper * tot_corr
         wht = maincat[f'{filter}_SRC_MEDWHT']
         # medwht = maincat[f'{filter}_MED_WHT']
@@ -297,30 +379,40 @@ for apersize in PHOT_APER:
         sig_aper[np.isnan(f_aper)] = np.nan
         f_aper[np.isnan(sig_aper)] = np.nan
         f_total[np.isnan(sig_aper) | np.isnan(f_aper)] = np.nan
+        # sig_aper = np.ma.array(sig_aper, mask=np.isnan(f_aper), fill_value=np.nan)
+        # f_aper = np.ma.array(f_aper, mask=np.isnan(sig_aper), fill_value=np.nan)
+        # f_total = np.ma.array(f_total, mask=np.isnan(sig_aper) | np.isnan(f_aper),
+        #                       fill_value=np.nan)
         # do again for each aperture
         sig_total = sigma_total(sig_aper, tot_corr)
+        # sig_total = sigma_total(np.where(np.isnan(f_aper), np.nan, sig_aper), tot_corr)
         # sig_full = sigma_full(sig_total, sig_ref_total, sig_total_ref)
 
         # add new columns
         newcoln = f'{filter}_FLUX_APER{str_aper}_COLOR'
+        # maincat.add_column(MaskedColumn(f_aper, newcoln, mask=np.isnan(sig_aper),
+        #                                 fill_value=np.nan))
         maincat.add_column(Column(f_aper, newcoln))
         newcoln =f'{filter}_FLUXERR_APER{str_aper}_COLOR'
+        # maincat.add_column(MaskedColumn(sig_aper, newcoln, mask=np.isnan(f_aper),
+        #                                 fill_value=np.nan))
         maincat.add_column(Column(sig_aper, newcoln))
-
         newcoln = f'{filter}_FLUX_APER{str_aper}_TOTAL'
+        # maincat.add_column(MaskedColumn(f_total, newcoln, mask=np.isnan(sig_aper) | np.isnan(f_aper), 
+        #                                 fill_value=np.nan))
         maincat.add_column(Column(f_total, newcoln))
         newcoln = f'{filter}_FLUXERR_APER{str_aper}_TOTAL'
+        # maincat.add_column(MaskedColumn(sig_total, newcoln, mask=np.isnan(sig_aper) | np.isnan(f_aper),
+        #                                 fill_value=np.nan))
         maincat.add_column(Column(sig_total, newcoln))
 
         # newcoln =f'{filter}_FLUXERR_APER{str_aper}_FULL'
         # maincat.add_column(Column(sig_full, newcoln))
 
-
 # ADD SFD maps (2011 scales by 0.86, which is default. otherwise use scaling=1.0)
 m = sfdmap.SFDMap(DIR_SFD)
 ebmv = m.ebv(maincat['RA'], maincat['DEC'])
 maincat.add_column(Column(ebmv, name='EBV'), 1+np.where(np.array(maincat.colnames) == 'DEC')[0][0])
-
 
 if APPLY_MWDUST == 'MEDIAN':
     Av = np.median(ebmv)*3.1
@@ -329,48 +421,47 @@ elif APPLY_MWDUST == 'VAR':
 
 # Perform a MW correction (add new columns to the master)
 if APPLY_MWDUST is not None:
-    filter_table = vstack([SvoFps.get_filter_list('JWST'),\
-                        SvoFps.get_filter_list('HST')])
+    from eazy.filters import FilterFile
+    from eazy.param import TranslateFile
+    # Symlink templates & filters from the eazy-code repository
+    import eazy
+    from eazy.utils import path_to_eazy_data
+    envpath = os.getenv('EAZYCODE')
+    if envpath is None:
+        envpath = os.path.join(path_to_eazy_data(), 'eazy-photoz')
+    print('EAZYCODE = '+envpath)
+    try:
+        eazy.symlink_eazy_inputs()
+    except:
+        Warning('Could not add symlinks...might be OK.')
+
+    try:
+        tr = TranslateFile(os.path.join(PATH_CONFIG, TRANSLATE_FNAME))
+    except:
+        print(f'WARNING: Cannot load config translate file ({TRANSLATE_FNAME}). Using default!')
+        from webb_tools import PIVOT_TRANSLATE
+        tr = TranslateFile(PIVOT_TRANSLATE)
+    res = FilterFile()
+    
     filter_pwav = OrderedDict()
     print('Building directory of pivot wavelengths')
     for filter in FILTERS:
-        if filter == 'f150w2-f162m':
-            filter = 'f162m'
-        filter_pwav[filter] = np.nan # ensures the order
-        for i, tryfilt in enumerate(filter_table['filterID']):
-            
-            # if filter == 'f160m':
-            #     print(filter, tryfilt)
-            if filter == 'f158m':
-                # it's only in NIRISS, so only look there
-                if 'NIRISS' in tryfilt:
-                    if tryfilt.endswith(filter.upper()):
-                        filter_pwav[filter] = filter_table[i]['WavelengthPivot']
-                        print(f'{filter} :: {filter_pwav[filter]} A via {tryfilt}')
-                        break
-            if filter == 'f410m':
-                if 'NIRCam' in tryfilt:
-                    if tryfilt.endswith(filter.upper()):
-                        filter_pwav[filter] = filter_table[i]['WavelengthPivot']
-                        print(f'{filter} :: {filter_pwav[filter]} A via {tryfilt}')
-                        break
-            if filter != 'f410m':
-                if 'ACS' in tryfilt or 'WFC3' in tryfilt or 'NIRCam' in tryfilt: # ADD OTHERS HERE
-                    tfilter = filter
-                    if 'wu' in filter: 
-                        tfilter = filter.replace('wu','w') # I hope...
-                    if tryfilt.endswith(tfilter.upper()):
-                        filter_pwav[filter] = filter_table[i]['WavelengthPivot'] # angstrom
-                        print(f'{filter} :: {filter_pwav[filter]} A via {tryfilt}')
-                        break
-                        # print(filter, filter_table[i]['filterID'], filter_pwav[filter])
-        
+        filter_pwav[filter] = np.nan # ensures the order: atten_factor below is matched to FILTERS by position
+        for tryfilt in tr.trans:
+            if 'F' not in tr.trans[tryfilt]:
+                continue
+            if tryfilt.endswith(filter):
+                num = int(tr.trans[tryfilt][1:])
+                filter_pwav[filter] = res[num].pivot
+                print(filter, tryfilt, filter_pwav[filter])
+                break
 
     atten_mag = extinction.fm07(np.array(list(filter_pwav.values())), Av) # atten_mag in magnitudes from Fitzpatrick + Massa 2007
     atten_factor = 10** (-0.4 * atten_mag) # corresponds in order to FILTERS
     for i, filter in enumerate(FILTERS):
+        if np.isnan(atten_factor[i]):
+            print('No associated filter found in "Extinction": check eazy translate file (TRANSLATE_FNAME in config)')
         print(f'{filter} ::  {atten_factor[i]:2.5f}x or {atten_mag[i]:2.5f} AB')
-
     print('Applying Milky Way Attenuation correction (FM+07)')
     for coln in maincat.colnames:
         if 'RADIUS' in coln:
@@ -383,36 +474,39 @@ if APPLY_MWDUST is not None:
             elif 'MAG' in coln:
                 maincat[coln] -= atten_mag[np.array(FILTERS) == filtname][0]
 
-# low-snr flag
-# for coln in maincat.colnames: print(coln)
-str_aper = str(SCI_APER).replace('.', '_')
-snr_ref = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{str_aper}_COLOR'] / maincat[f'{KRON_MATCH_BAND}_FLUXERR_APER{str_aper}_COLOR']
-snr_ref[maincat[f'{KRON_MATCH_BAND}_FLUXERR_APER{str_aper}_COLOR']<=0] = -1
-SEL_LOWSNR = (snr_ref < 3) | np.isnan(maincat[f'{KRON_MATCH_BAND}_RELWHT'])
-print(f'Flagged {np.sum(SEL_LOWSNR)} objects as having low SNR < 3')
-maincat.add_column(Column(SEL_LOWSNR.astype(int), name='lowsnr_flag'))
 
 SEL_STAR = np.zeros(len(maincat),dtype=bool)
+
+# Save specific flux ratios to catalog
+if FLUX_RATIO_USE:
+    str_aperrat = f'{str(FLUX_RATIO_APERSIZE[0]).replace(".", "_")}-{str(FLUX_RATIO_APERSIZE[1]).replace(".", "_")}'
+    for filtR in FLUX_RATIO_FILTS:
+        flux_rats = maincat_unmatched[f'{filtR}_FLUX_APER{str(FLUX_RATIO_APERSIZE[0]).replace(".", "_")}{mask}']  \
+                        / maincat_unmatched[f'{filtR}_FLUX_APER{str(FLUX_RATIO_APERSIZE[1]).replace(".", "_")}{mask}']
+        
+        newcoln = f'{filtR}_FLUX_RATIO_APER{str_aperrat}'
+        maincat.add_column(Column(flux_rats, newcoln))
 
 # Select in F160W
 if PS_HST_USE:
     str_aper = str(PS_HST_APERSIZE).replace('.', '_')
-    mag_hst = TARGET_ZP - 2.5*np.log10(maincat[f'{PS_HST_FILT}_FLUX_APER{str_aper}'])
-    size_hst = maincat_unmatched[f'{PS_HST_FILT}_FLUX_APER{str(PS_HST_FLUXRATIO[0]).replace(".", "_")}']  \
-                    / maincat_unmatched[f'{PS_HST_FILT}_FLUX_APER{str(PS_HST_FLUXRATIO[1]).replace(".", "_")}']
+    mag_hst = TARGET_ZP - 2.5*np.log10(maincat[f'{PS_HST_FILT}_FLUX_APER{str_aper}{mask}'])
+    size_hst = maincat_unmatched[f'{PS_HST_FILT}_FLUX_APER{str(PS_HST_FLUXRATIO[0]).replace(".", "_")}{mask}']  \
+                    / maincat_unmatched[f'{PS_HST_FILT}_FLUX_APER{str(PS_HST_FLUXRATIO[1]).replace(".", "_")}{mask}']
 
     SEL_HST = (size_hst > PS_HST_FLUXRATIO_RANGE[0]) & (size_hst < PS_HST_FLUXRATIO_RANGE[1]) & (mag_hst < PS_HST_MAGLIMIT)
     print(f'Flagged {np.sum(SEL_HST)} objects as point-like (stars) from {PS_HST_FILT}')
     maincat.add_column(Column(SEL_HST.astype(int), name='star_hst_flag'))
+    fsize_hst = maincat[f'{PS_HST_FILT}_FLUX_RADIUS_FRAC0_5{mask}'] * PIXEL_SCALE
     SEL_STAR |= SEL_HST
 
 # star-galaxy flag
 # Select from Webb band
 if PS_WEBB_USE:
     str_aper = str(PS_WEBB_APERSIZE).replace('.', '_')
-    mag = TARGET_ZP - 2.5*np.log10(maincat[f'{PS_WEBB_FILT}_FLUX_APER{str_aper}'])
-    size = maincat_unmatched[f'{PS_WEBB_FILT}_FLUX_APER{str(PS_WEBB_FLUXRATIO[0]).replace(".", "_")}']  \
-                    / maincat_unmatched[f'{PS_WEBB_FILT}_FLUX_APER{str(PS_WEBB_FLUXRATIO[1]).replace(".", "_")}']
+    mag = TARGET_ZP - 2.5*np.log10(maincat[f'{PS_WEBB_FILT}_FLUX_APER{str_aper}{mask}'])
+    size = maincat_unmatched[f'{PS_WEBB_FILT}_FLUX_APER{str(PS_WEBB_FLUXRATIO[0]).replace(".", "_")}{mask}']  \
+                    / maincat_unmatched[f'{PS_WEBB_FILT}_FLUX_APER{str(PS_WEBB_FLUXRATIO[1]).replace(".", "_")}{mask}']
     SEL_WEBB = (size > PS_WEBB_FLUXRATIO_RANGE[0]) & (size < PS_WEBB_FLUXRATIO_RANGE[1]) & (mag < PS_WEBB_MAGLIMIT)
     print(f'Flagged {np.sum(SEL_WEBB)} objects as point-like (stars) from {PS_WEBB_FILT}')
     maincat.add_column(Column(SEL_WEBB.astype(int), name='star_webb_flag'))
@@ -434,9 +528,12 @@ if AUTOSTAR_USE:
     starcat = Table([])
     for filt in AUTOSTAR_BANDS:
         print(filt)
-        if filt == 'f160w': continue
-        # exact band token ('f606w' must not match 'f606wu' / 'f336wuOG' catalogs); require a unique match
-        hits = glob.glob(os.path.join(DIR_PSFS, f'../diagnostics/*_{filt}_*star_cat.fits'))
+        # find_stars now writes '{filt}_star_cat.fits'; runs made before aperpy-2 wrote '<image name>_star_cat.fits'.
+        # Prefer the new name, fall back to the old one; exact band token ('f606w' must not match 'f606wu')
+        diagdir = os.path.join(DIR_PSFS, '../diagnostics/')
+        hits = glob.glob(os.path.join(diagdir, f'{filt}_star_cat.fits'))
+        if not hits:
+            hits = glob.glob(os.path.join(diagdir, f'*_{filt}_*star_cat.fits'))
         if len(hits) != 1:
             sys.exit(f'ERROR :: expected exactly one PSF star catalog for {filt}, found {len(hits)}: {hits}')
         startab = Table.read(hits[0])
@@ -461,11 +558,12 @@ if GAIA_USE:
         Gaia.ROW_LIMIT = GAIA_ROW_LIMIT  # Ensure the default row limit.
         cra, cdec = np.mean(RA_RANGE)*u.deg, np.mean(DEC_RANGE)*u.deg
         coord = SkyCoord(ra=cra, dec=cdec, unit=(u.degree, u.degree), frame='icrs')
-        radius = u.Quantity(0.15, u.deg)
-        j = Gaia.cone_search_async(coord, radius)
+        radius = u.Quantity(np.hypot((RA_RANGE[1]-RA_RANGE[0])/2, (DEC_RANGE[1]-DEC_RANGE[0])/2), u.deg)
+        j = Gaia.cone_search_async(coord, radius=radius)
         gaia = j.get_results()
         # gaia.pprint()
-        tab_gaia = Table(gaia)['solution_id', 'source_id', 'ra', 'dec', 'ref_epoch', 'pmra', 'pmdec']
+        tab_gaia = Table(gaia)['solution_id', 'source_id', 'ra', 'dec', 'ref_epoch', 
+                               'pmra', 'pmdec', 'phot_g_mean_mag']
         tab_gaia.write(os.path.join(DIR_OUTPUT, 'gaia.fits'), format='fits', overwrite=True)
 
     from webb_tools import crossmatch
@@ -480,7 +578,7 @@ if GAIA_USE:
 if BADWHT_USE:
     weightmap = fits.getdata(FN_BADWHT) # this is lazy, but OK.
     str_aper = str(SATURATEDSTAR_APERSIZE).replace('.', '_')
-    mag_sat = TARGET_ZP - 2.5*np.log10(maincat[f'{SATURATEDSTAR_FILT}_FLUX_APER{str_aper}'])
+    mag_sat = TARGET_ZP - 2.5*np.log10(maincat[f'{SATURATEDSTAR_FILT}_FLUX_APER{str_aper}{mask}'])
     SEL_BADWHT = (weightmap[maincat['y'].astype(int).value, maincat['x'].astype(int).value] == 1)
     sw_wht = maincat[f'{SATURATEDSTAR_FILT}_SRC_MEDWHT'].copy()
     sw_wht[np.isnan(sw_wht)] = 0
@@ -495,13 +593,13 @@ if BADWHT_USE:
 maincat.add_column(Column(np.zeros(len(maincat)).astype(int), name='combined_artifact_flag'))
 # artifacts near saturated objects
 if ANBP_USE:
-    DETERR_NAME = f'{DET_NICKNAME}_{DET_TYPE}/{DET_NICKNAME}_opterr.fits'
+    DETIMG_NAME = f'{DET_NICKNAME}_{DET_TYPE}/{DET_NICKNAME}_{DET_TYPE}.fits'
     if IS_COMPRESSED:
-        DETERR_NAME +='.gz'
+        DETIMG_NAME +='.gz'
     from astropy.wcs import WCS
-    wcs = WCS(fits.getheader(os.path.join(DIR_CATALOGS, DETERR_NAME)))
-    det_err = fits.getdata(os.path.join(DIR_CATALOGS, DETERR_NAME))
-    badmap = np.where(det_err == 0, 1, 0)
+    wcs = WCS(fits.getheader(os.path.join(DIR_CATALOGS, DETIMG_NAME)))
+    det_img = fits.getdata(os.path.join(DIR_CATALOGS, DETIMG_NAME))
+    badmap = np.where((det_img == 0)|(~np.isfinite(det_img)), 1, 0)
     from scipy.ndimage import label, center_of_mass
     labels, __ = label(badmap)
     ulabels, npix = np.unique(labels, return_counts=True)
@@ -518,28 +616,44 @@ if ANBP_USE:
     SEL_ANBP = np.isin(maincat['ID'], mCATALOG_anbp['ID'])
     maincat.add_column(Column(SEL_ANBP.astype(int), name='artifacts_near_badpixels_flag'))
     maincat['combined_artifact_flag'][SEL_ANBP] = 1
-    print(f'Flagged {np.sum(SEL_ANBP)} objects as being artifacts near staturated pixels (stars) or edges')
-    del det_err, labels, badmap
+    print(f'Flagged {np.sum(SEL_ANBP)} objects as being artifacts near saturated pixels (stars) or edges')
+    del det_img, labels, badmap
 
-SEL_GEN = SEL_LOWSNR | SEL_STAR
+SEL_GEN = np.copy(SEL_STAR)
 if ANBP_USE:
     SEL_GEN |= SEL_ANBP
 
-# bad pixel flag
+
+# LW bad pixel flag
 if BP_USE:
     str_aper = str(BP_APERSIZE).replace('.', '_')
     BP_FILT_SEL = BP_FILT[DET_NICKNAME.split('_')[0]]
     # BP_FILT_SEL = 'f410m'
-    mag_bp = TARGET_ZP - 2.5*np.log10(maincat[f'{BP_FILT_SEL}_FLUX_APER{str_aper}'])
-    size_bp = maincat_unmatched[f'{BP_FILT_SEL}_FLUX_APER{str(BP_FLUXRATIO[0]).replace(".", "_")}']  \
-                    / maincat_unmatched[f'{BP_FILT_SEL}_FLUX_APER{str(BP_FLUXRATIO[1]).replace(".", "_")}']
+    mag_bp = TARGET_ZP - 2.5*np.log10(maincat[f'{BP_FILT_SEL}_FLUX_APER{str_aper}{mask}'])
+    size_bp = maincat_unmatched[f'{BP_FILT_SEL}_FLUX_APER{str(BP_FLUXRATIO[0]).replace(".", "_")}{mask}']  \
+                    / maincat_unmatched[f'{BP_FILT_SEL}_FLUX_APER{str(BP_FLUXRATIO[1]).replace(".", "_")}{mask}']
     SEL_LWBADPIXEL = (size_bp > BP_FLUXRATIO_RANGE[0]) & (size_bp < BP_FLUXRATIO_RANGE[1])
     SEL_LWBADPIXEL &= (mag_bp < BP_MAGLIMIT)
-    print(f'Flagged {np.sum(SEL_LWBADPIXEL)} objects as bad pixels')
+    print(f'Flagged {np.sum(SEL_LWBADPIXEL)} objects as bad pixels via flux ratios')
     maincat.add_column(Column(SEL_LWBADPIXEL.astype(int), name='bad_pixel_lw_flag'))
     maincat['combined_artifact_flag'][SEL_LWBADPIXEL] = 1
     # SEL_BADPIX = SEL_LWBADPIXEL | SEL_BADWHT
     SEL_GEN |= SEL_LWBADPIXEL
+
+# SNR bad pixel flag
+if SB_USE:
+    str_aper = str(SB_APERSIZE).replace('.', '_')
+    N_SNLIM = np.zeros(len(maincat), dtype=int)
+    for bpfilt in FILTERS:
+        snr_bp = maincat[f'{bpfilt}_FLUX_APER{str_aper}_COLOR'] / \
+                 maincat[f'{bpfilt}_FLUXERR_APER{str_aper}_COLOR'] 
+        N_SNLIM += ((snr_bp > SB_SN_LIMIT) & np.isfinite(snr_bp)).astype(int)
+    SEL_SINGLEBAND = (N_SNLIM == 1)
+    print(f'Flagged {np.sum(SEL_SINGLEBAND)} objects as single band sources')
+    maincat.add_column(Column(SEL_SINGLEBAND.astype(int), name='single_band_flag'))
+    if SB_USE_PHOT:
+        maincat['combined_artifact_flag'][SEL_SINGLEBAND] = 1
+        SEL_GEN |= SEL_SINGLEBAND
 
 # diagnostic plot
 if PS_WEBB_USE or PS_HST_USE or BP_USE:
@@ -552,7 +666,7 @@ if PS_WEBB_USE or PS_HST_USE or BP_USE:
         axes[0].vlines(PS_WEBB_MAGLIMIT, PS_WEBB_FLUXRATIO_RANGE[0], PS_WEBB_FLUXRATIO_RANGE[1], alpha=0.5, color='royalblue')
         axes[0].scatter(mag, size, s=3, alpha=0.2, c='grey')
         axes[0].invert_yaxis()
-        axes[0].set(xlim=(15.2, 30.2), ylim=(0, 5), ylabel=('$\mathcal{F}\,'+f'({PS_WEBB_FLUXRATIO[0]} / {PS_WEBB_FLUXRATIO[1]})$'), xlabel=f'${PS_WEBB_FILT}$ Mag (AB)')
+        axes[0].set(xlim=(15.2, 30.2), ylim=(0, 5), ylabel=(f'$\\mathcal{{F}}~({PS_WEBB_FLUXRATIO[0]} / {PS_WEBB_FLUXRATIO[1]})$'), xlabel=f'${PS_WEBB_FILT}$ Mag (AB)')
         plot_elts.append((SEL_WEBB, 'royalblue', None))
 
     if PS_HST_USE:
@@ -562,7 +676,7 @@ if PS_WEBB_USE or PS_HST_USE or BP_USE:
         axes[1].vlines(PS_HST_MAGLIMIT, PS_HST_FLUXRATIO_RANGE[0], PS_HST_FLUXRATIO_RANGE[1], alpha=0.5, color='orange')
         axes[1].scatter(mag_hst, size_hst, s=3, alpha=0.2, c='grey')
         axes[1].invert_yaxis()
-        axes[1].set(xlim=(15.2, 30.2), ylim=(0, 5), xlabel=f'${PS_HST_FILT}$ Mag (AB)', ylabel=('$\mathcal{F}\,'+f'({PS_HST_FLUXRATIO[0]} / {PS_HST_FLUXRATIO[1]})$'))
+        axes[1].set(xlim=(15.2, 30.2), ylim=(0, 5), xlabel=f'${PS_HST_FILT}$ Mag (AB)', ylabel=(f'$\\mathcal{{F}}~({PS_HST_FLUXRATIO[0]} / {PS_HST_FLUXRATIO[1]})$'))
         plot_elts.append((SEL_HST, 'orange', None))
 
     if GAIA_USE:
@@ -578,15 +692,20 @@ if PS_WEBB_USE or PS_HST_USE or BP_USE:
         plot_elts.append((SEL_AUTOSTAR, 'gold', f'Automatically-selected stars'))
 
     if BP_USE:
-        axes[0].scatter(mag[SEL_LWBADPIXEL], size[SEL_LWBADPIXEL], s=12, alpha=0.8, c='firebrick', label='Bad LW pixel')
+        if PS_WEBB_USE:
+            axes[0].scatter(mag[SEL_LWBADPIXEL], size[SEL_LWBADPIXEL], s=12, alpha=0.8, c='firebrick', label='Bad LW pixel')
+            axes[2].scatter(mag, fsize, s=3, alpha=0.2, c='grey')
+            axes[2].scatter(mag[SEL_LWBADPIXEL], fsize[SEL_LWBADPIXEL], s=12, alpha=0.8, c='firebrick', label='Bad LW pixel')
+            axes[2].invert_yaxis()
+            axes[2].set(xlim=(15.2, 32), ylim=(0, 0.4), ylabel=(f'${PS_WEBB_FILT}$ Flux Radius (arcsec)'), xlabel=f'${PS_WEBB_FILT}$ Mag (AB)')
+        
         if PS_HST_USE:
             axes[1].scatter(mag_hst[SEL_LWBADPIXEL], size_hst[SEL_LWBADPIXEL], s=12, alpha=0.8, c='firebrick')
-
-        axes[2].scatter(mag, fsize, s=3, alpha=0.2, c='grey')
-        axes[2].scatter(mag[SEL_LWBADPIXEL], fsize[SEL_LWBADPIXEL], s=12, alpha=0.8, c='firebrick', label='Bad LW pixel')
-        axes[2].invert_yaxis()
-        axes[2].set(xlim=(15.2, 32), ylim=(0, 0.4), ylabel=(f'${PS_WEBB_FILT}$ Flux Radius (arcsec)'), xlabel=f'${PS_WEBB_FILT}$ Mag (AB)')
-
+            axes[2].scatter(mag_hst, fsize_hst, s=3, alpha=0.2, c='grey')
+            axes[2].scatter(mag_hst[SEL_LWBADPIXEL], fsize_hst[SEL_LWBADPIXEL], s=12, alpha=0.8, c='firebrick', label='Bad LW pixel')
+            axes[2].invert_yaxis()
+            axes[2].set(xlim=(15.2, 32), ylim=(0, 0.4), ylabel=(f'${PS_HST_FILT}$ Flux Radius (arcsec)'), xlabel=f'${PS_HST_FILT}$ Mag (AB)')
+        
         axes[3].text(17, 1.13, 'Bad Pixels in LW bands', fontsize=15, color='firebrick')
         axes[3].hlines(BP_FLUXRATIO_RANGE[0], 0, BP_MAGLIMIT, alpha=0.5, color='firebrick')
         axes[3].hlines(BP_FLUXRATIO_RANGE[1], 0, BP_MAGLIMIT, alpha=0.5, color='firebrick')
@@ -596,7 +715,7 @@ if PS_WEBB_USE or PS_HST_USE or BP_USE:
 
         axes[3].scatter(mag_bp[SEL_LWBADPIXEL], size_bp[SEL_LWBADPIXEL], s=12, alpha=0.8, c='firebrick')
         axes[3].invert_yaxis()
-        axes[3].set(xlim=(15.2, 30.2), ylim=(0, 2), ylabel=('$\mathcal{F}\,'+f'({BP_FLUXRATIO[0]} / {BP_FLUXRATIO[1]})$'), xlabel=f'${BP_FILT_SEL}$ Mag (AB)')
+        axes[3].set(xlim=(15.2, 30.2), ylim=(0, 2), ylabel=(f'$\\mathcal{{F}}~({BP_FLUXRATIO[0]} / {BP_FLUXRATIO[1]})$'), xlabel=f'${BP_FILT_SEL}$ Mag (AB)')
 
 
     for stars, color, label in plot_elts:
@@ -605,11 +724,18 @@ if PS_WEBB_USE or PS_HST_USE or BP_USE:
         if PS_HST_USE:
             axes[1].scatter(mag_hst[stars], size_hst[stars], s=12, alpha=1, c=color)
         if BP_USE:
-            axes[2].scatter(mag[stars], fsize[stars], s=12, alpha=1, c=color)
+            if PS_WEBB_USE:
+                axes[2].scatter(mag[stars], fsize[stars], s=12, alpha=1, c=color)
+            if PS_HST_USE:
+                axes[2].scatter(mag_hst[stars], fsize_hst[stars], s=12, alpha=1, c=color)
             axes[3].scatter(mag_bp[stars], size_bp[stars], s=12, alpha=1, c=color)
         if AUTOSTAR_USE:
-            axes[2].scatter(mag[stars], fsize[stars], s=12, alpha=1, c=color)
-            axes[3].scatter(mag_bp[stars], size_bp[stars], s=12, alpha=1, c=color)
+            if PS_WEBB_USE:
+                axes[2].scatter(mag[stars], fsize[stars], s=12, alpha=1, c=color)
+            if PS_HST_USE:
+                axes[2].scatter(mag_hst[stars], fsize_hst[stars], s=12, alpha=1, c=color)
+            if BP_USE:
+                axes[3].scatter(mag_bp[stars], size_bp[stars], s=12, alpha=1, c=color)
 
     axes[0].legend(loc='upper left', ncol=1, fontsize=11, markerscale=1.5)
     fig.tight_layout()
@@ -628,19 +754,89 @@ if BADOBJECT_USE:
 
 # masked stuff
 if REGMASK_USE:
-    from regions import Regions
-    regs = Regions.read(FN_REGMASK)
-    SEL_REGMASK = np.zeros(len(maincat), dtype=bool)
-    catcoords = SkyCoord(maincat['RA'], maincat['DEC'])
-    DETERR_NAME = f'{DET_NICKNAME}_{DET_TYPE}/{DET_NICKNAME}_opterr.fits'
-    if IS_COMPRESSED:
-        DETERR_NAME +='.gz'
-    from astropy.wcs import WCS
-    wcs = WCS(fits.getheader(os.path.join(DIR_CATALOGS, DETERR_NAME)))
-    for reg in regs:
-        SEL_REGMASK |= reg.contains(catcoords, wcs=wcs)
-    maincat['combined_artifact_flag'][SEL_REGMASK] = 1 # this one is more debatable since bright stars will get caught.
-    SEL_GEN |= SEL_REGMASK
+    if FN_REGMASK == 'AUTO':
+        if not GAIA_USE:
+            raise FileNotFoundError('FN_REGMASK == AUTO requires USE_GAIA == True. Check config.')
+        if 'phot_g_mean_mag' not in tab_gaia.colnames:
+            raise KeyError('phot_g_mean_mag column not in Gaia table. Delete gaia.fits and rerun.')
+
+        DIR_MASKS = os.path.join(DIR_OUTPUT, 'star_masks/')
+        os.makedirs(DIR_MASKS, exist_ok=True)
+
+        from regions import CircleSkyRegion, Regions
+        tab_gaia = tab_gaia[tab_gaia['phot_g_mean_mag']<19]
+        detcoords = SkyCoord(tab_gaia['ra'], tab_gaia['dec'])
+        gaiaregs = []
+        for coord, obj in zip(detcoords, tab_gaia):
+            gaiaregs.append(CircleSkyRegion(coord, 5*u.arcsec, visual={'color':'red'}, 
+                            meta={'text':f'{obj['phot_g_mean_mag']:.2f}; {obj['pmra']:.1f}; {obj['pmdec']:.1f}'}))
+
+        gaiareg = Regions(gaiaregs)
+        gaiareg.write(os.path.join(DIR_MASKS, 'gaia.reg'), overwrite=True, format='ds9')
+        
+        from webb_tools import make_default_mask, build_star_mask
+        make_default_mask()
+
+        STARMASK_NAME = os.path.join(DIR_MASKS, f"{PROJECT}_{VERSION}")
+        
+        for pfilt in FILTERS:  
+            fn_mask = f'{STARMASK_NAME}_{pfilt}_starmask_dilated.fits.gz'
+            if filt in FILTERS_TO_SKIP:
+                continue
+
+            if not os.path.exists(fn_mask) or OVERWRITE: 
+
+                DIR_PHOTWHT = DIR_IMAGES
+                if SKYEXT == '':
+                    DIR_PHOTSCI = DIR_IMAGES
+                else:
+                    DIR_PHOTSCI = DIR_OUTPUT
+
+                PHOTSCI_NAME = os.path.join(DIR_PHOTSCI, f'*{pfilt}*_sci{SKYEXT}.fits*')
+                PHOTWHT_NAME = os.path.join(DIR_PHOTWHT, f'*{pfilt}*_wht.fits*')
+                PATH_PHOTSCI = glob.glob(PHOTSCI_NAME)[0]
+                PATH_PHOTWHT = glob.glob(PHOTWHT_NAME)[0]
+
+                try:
+                    wcs_table = glob.glob(os.path.join(DIR_IMAGES, f'*{pfilt}*wcs.csv'))[0]
+                except:
+                    raise FileNotFoundError(f'{pfilt.upper()} WCS table does not exist. Check DJA.')
+                build_star_mask(PATH_PHOTSCI, PATH_PHOTWHT, tab_gaia, wcs_table, STARMASK_NAME)
+            
+            star_mask = fits.getdata(fn_mask)
+            
+            SEL_CONTAM = star_mask[np.round(maincat['y']).astype(int), 
+                                   np.round(maincat['x']).astype(int)] == 1
+            del star_mask
+            
+            print(f'{sum(SEL_CONTAM)} sources masked for star contamination in {pfilt.upper()}')
+
+            for apersize in PHOT_APER:
+                str_aper = str(apersize).replace('.', '_')
+                # maincat[f'{pfilt}_FLUX_APER{str_aper}_TOTAL'].mask |= SEL_CONTAM
+                # maincat[f'{pfilt}_FLUXERR_APER{str_aper}_TOTAL'].mask |= SEL_CONTAM\
+                # fcol = f'{pfilt}_FLUX_APER{str_aper}_TOTAL'
+                # ecol = f'{pfilt}_FLUXERR_APER{str_aper}_TOTAL'
+                for fcol, ecol in zip([f'{pfilt}_FLUX_APER{str_aper}_TOTAL', f'{pfilt}_FLUX_APER{str_aper}_COLOR'],
+                                      [f'{pfilt}_FLUXERR_APER{str_aper}_TOTAL', f'{pfilt}_FLUXERR_APER{str_aper}_COLOR']):
+                    maincat[fcol] = MaskedColumn(maincat[fcol], mask=SEL_CONTAM, fill_value=np.nan)                                                                                
+                    maincat[ecol] = MaskedColumn(maincat[ecol], mask=SEL_CONTAM, fill_value=np.nan)
+
+    else:
+        from regions import Regions
+        regs = Regions.read(FN_REGMASK)
+        SEL_REGMASK = np.zeros(len(maincat), dtype=bool)
+        catcoords = SkyCoord(maincat['RA'], maincat['DEC'])
+        DETIMG_NAME = f'{DET_NICKNAME}_{DET_TYPE}/{DET_NICKNAME}_{DET_TYPE}.fits'
+        if IS_COMPRESSED:
+            DETIMG_NAME +='.gz'
+        from astropy.wcs import WCS
+        wcs = WCS(fits.getheader(os.path.join(DIR_CATALOGS, DETIMG_NAME)))
+        for reg in regs:
+            SEL_REGMASK |= reg.contains(catcoords, wcs=wcs)
+        print(f'Flagged {np.sum(SEL_REGMASK)} objects in masked regions')
+        maincat['combined_artifact_flag'][SEL_REGMASK] = 1 # this one is more debatable since bright stars will get caught.
+        SEL_GEN |= SEL_REGMASK
 
 # extra bad flag (e.g. bCG)
 if EXTRABAD_USE:
@@ -658,42 +854,115 @@ SEL_STAR &= maincat['combined_artifact_flag'] == 0
 print(f'Flagged {np.sum(SEL_STAR)} total objects as stars ({np.sum(SEL_STAR)/len(SEL_STAR)*100:2.2f}%)')
 maincat.add_column(Column(SEL_STAR.astype(int), name='star_flag'))
 
+if USE_CLEANED and FLAG_CLEANED:
+    SEL_CLEAN = maincat['FLAG_CLEAN'] == 1
+    SEL_GEN |= SEL_CLEAN
+
+for apersize in PHOT_APER:
+    print(f'\nFlagging in {apersize} arcsec apertures:')
+    SEL_GEN_APER = np.copy(SEL_GEN)
+
+    # low-snr flag
+    # for coln in maincat.colnames: print(coln)
+    str_aper = str(apersize).replace('.', '_')
+    snr_ref = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{str_aper}_COLOR'] / maincat[f'{KRON_MATCH_BAND}_FLUXERR_APER{str_aper}_COLOR']
+    snr_ref[maincat[f'{KRON_MATCH_BAND}_FLUXERR_APER{str_aper}_COLOR']<=0] = -1
+    SEL_LOWSNR = (snr_ref < 3) | np.isnan(maincat[f'{KRON_MATCH_BAND}_RELWHT'])
+    print(f'Flagged {np.sum(SEL_LOWSNR)} objects as having low SNR < 3')
+    maincat.add_column(Column(SEL_LOWSNR.astype(int), name=f'lowsnr_flag{str_aper}'))
+
+
+    # coverage flags for chosen filters
+    if COVERAGE_USE:
+        N_COV = np.zeros(len(maincat), dtype=int)
+        for filt in COV_FILTS:
+            N_COV += np.isfinite(maincat[f'{filt}_FLUX_APER{str_aper}_COLOR']).astype(int)
+        SEL_COV = (N_COV < COV_NBAND)
+        print(f'Flagged {np.sum(SEL_COV)} objects as missing {COV_NAME.upper()} coverage')
+        maincat.add_column(Column((~SEL_COV).astype(int), name=f'{COV_NAME}_coverage_flag{str_aper}'))
+        if COV_USE_PHOT:
+            SEL_GEN_APER |= SEL_COV
+
+    if COVERAGE2_USE:
+        N_COV2 = np.zeros(len(maincat), dtype=int)
+        for filt in COV2_FILTS:
+            N_COV2 += np.isfinite(maincat[f'{filt}_FLUX_APER{str_aper}_COLOR']).astype(int)
+        SEL_COV2 = (N_COV2 < COV2_NBAND)
+        print(f'Flagged {np.sum(SEL_COV2)} objects as missing {COV2_NAME.upper()} coverage')
+        maincat.add_column(Column((~SEL_COV2).astype(int), name=f'{COV2_NAME}_coverage_flag{str_aper}'))
+        if COV2_USE_PHOT:
+            SEL_GEN_APER |= SEL_COV2
+
+    # report number of bands for chosen filters
+    if NBANDS_USE:
+        NBANDS = np.zeros(len(maincat), dtype=int)
+        if NBANDS_FILTS == None:
+            NBANDS_FILTS_USE = FILTERS
+            NBANDS_NAME_str = ''
+        else:
+            NBANDS_FILTS_USE = NBANDS_FILTS
+            NBANDS_NAME_str = f'_{NBANDS_NAME}'.lower()
+        for filt in NBANDS_FILTS_USE:
+            try:
+                NBANDS += np.isfinite(maincat[f'{filt.lower()}_FLUX_APER{str_aper}{mask}']).astype(int)
+            except KeyError:
+                continue
+        maincat.add_column(Column(NBANDS.astype(int), name=f'n_bands{NBANDS_NAME_str}{str_aper}'))
+
+    # report number of bands for chosen filters
+    if NBANDS2_USE:
+        NBANDS2 = np.zeros(len(maincat), dtype=int)
+        if NBANDS2_FILTS == None:
+            NBANDS2_FILTS = FILTERS
+            NBANDS2_NAME = ''
+        else:
+            NBANDS2_NAME_str = f'_{NBANDS2_NAME}'.lower()
+        for filt in NBANDS2_FILTS:
+            try:
+                NBANDS2 += np.isfinite(maincat[f'{filt.lower()}_FLUX_APER{str_aper}{mask}']).astype(int)
+            except KeyError:
+                continue
+        maincat.add_column(Column(NBANDS2.astype(int), name=f'n_bands{NBANDS2_NAME_str}{str_aper}'))
+
+    
+    # use flag (minimum SNR cut + not a star)
+    use_phot = np.zeros(len(maincat)).astype(int)
+    use_phot[~SEL_LOWSNR] = 1
+    use_phot[SEL_GEN_APER] = 0
+    print(f'Flagged {np.sum(use_phot)} objects as reliable ({np.sum(use_phot)/len(use_phot)*100:2.1f}%)')
+    maincat.add_column(Column(use_phot, name=f'use_phot{str_aper}'))
+    # use 1 only
+
 
 # z-spec
-ztable = Table.read(ZSPEC)
-conf_constraint = np.ones(len(ztable), dtype=bool)
-if ZCONF is not None:
-    conf_constraint = np.isin(ztable[ZCONF[0]], np.array(ZCONF[1]))
-ztable = ztable[conf_constraint & (ztable[ZDEC] >= -90.) & (ztable[ZDEC] <= 90.)]
-zcoords = SkyCoord(ztable[ZRA]*u.deg, ztable[ZDEC]*u.deg)
-catcoords = SkyCoord(maincat['RA'], maincat['DEC'])
-idx, d2d, d3d = catcoords.match_to_catalog_sky(zcoords)
-max_sep = MAX_SEP
-sep_constraint = d2d < max_sep
-print(f'Matched to {np.sum(sep_constraint)} objects with spec-z')
+if ZSPEC is not None:
+    ztable = Table.read(ZSPEC)
+    conf_constraint = np.ones(len(ztable), dtype=bool)
+    if ZCONF is not None:
+        conf_constraint = np.isin(ztable[ZCONF[0]], np.array(ZCONF[1]))
+    ztable = ztable[conf_constraint & (ztable[ZDEC] >= -90.) & (ztable[ZDEC] <= 90.)]
+    zcoords = SkyCoord(ztable[ZRA]*u.deg, ztable[ZDEC]*u.deg)
+    catcoords = SkyCoord(maincat['RA'], maincat['DEC'])
+    idx, d2d, d3d = catcoords.match_to_catalog_sky(zcoords)
+    max_sep = MAX_SEP
+    sep_constraint = d2d < max_sep
+    print(f'Matched to {np.sum(sep_constraint)} objects with spec-z')
 
-maincat.add_column(Column(d2d.to(u.arcsec), name='z_spec_radius'))
-for colname in ztable.colnames:
-    filler = np.zeros(len(maincat), dtype=ztable[colname].dtype)
-    try:
-        np.nan * filler
-    except:
-        pass
-    filler[sep_constraint] = ztable[idx[sep_constraint]][colname]
-    if colname == ZCOL:
-        colname = 'z_spec'
-        filler[filler<=0] = np.nan
-    else:
-        colname = f'z_spec_{colname}'
-    maincat.add_column(Column(filler, name=colname))
+    maincat.add_column(Column(d2d.to(u.arcsec), name='z_spec_radius'))
+    for colname in ztable.colnames:
+        filler = np.zeros(len(maincat), dtype=ztable[colname].dtype)
+        try:
+            np.nan * filler
+        except:
+            pass
+        filler[sep_constraint] = ztable[idx[sep_constraint]][colname]
+        if colname == ZCOL:
+            colname = 'z_spec'
+            filler[filler<=0] = np.nan
+        else:
+            colname = f'z_spec_{colname}'
+        maincat.add_column(Column(filler, name=colname))
 
-# use flag (minimum SNR cut + not a star)
-use_phot = np.zeros(len(maincat)).astype(int)
-use_phot[~SEL_LOWSNR] = 1
-use_phot[SEL_GEN] = 0
-print(f'Flagged {np.sum(use_phot)} objects as reliable ({np.sum(use_phot)/len(use_phot)*100:2.1f}%)')
-maincat.add_column(Column(use_phot, name='use_phot'))
-# use 1 only
 
 # Spit it out!
 from datetime import date
@@ -766,26 +1035,48 @@ for apersize in PHOT_APER:
             cols[f'{filter}_FLUX_APER{str_aper}_TOTAL'] = f'f_{filter}'
             cols[f'{filter}_FLUXERR_APER{str_aper}_TOTAL'] = f'e_{filter}'
             cols[f'{filter}_RELWHT'] = f'w_{filter}'
+            if USE_EXPTIME:
+                cols[f'{filter}_SRC_MEDEXP'] = f't_{filter}'
+        
+        if FLUX_RATIO_USE:
+            for filtR in FLUX_RATIO_FILTS:
+                cols[f'{filtR}_FLUX_RATIO_APER{str_aperrat}'] = f'flux_ratio_{filtR}'
 
         cols[f'TOTAL_CORR_APER{str_aper}'] = 'tot_cor'
 
         # cols[f'{KRON_MATCH_BAND}_FLAG_AUTO{mask}'] = 'flag_auto'
         cols[f'{KRON_MATCH_BAND}_KRON_RADIUS_APER{str_aper}'] = 'kron_radius'   # this is the modified KR where KR = sci_aper/2 for small things.
         cols[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC_APER{str_aper}'] = 'kron_radius_circ' # ditto
-        cols[f'{KRON_MATCH_BAND}_USE_CIRCLE_APER{str_aper}'] = 'use_circle' # where kron radius is not used.
-        cols[f'{KRON_MATCH_BAND}_FLAG_KRON_APER{str_aper}'] = 'flag_kron'
         cols['iso_area'] = 'iso_area'
         cols['a'] = 'a_image'
         cols['b'] = 'b_image'
         cols['theta'] = 'theta_J2000'
-        cols[f'{KRON_MATCH_BAND}_FLUX_RADIUS_FRAC0_5'] = 'flux_radius'
-        cols['use_phot'] = 'use_phot'
-        cols['lowsnr_flag'] = 'flag_lowsnr'
+        cols[f'{KRON_MATCH_BAND}_FLUX_RADIUS_FRAC0_5{mask}'] = 'flux_radius'
+        if ZSPEC is not None:
+            cols['z_spec'] = 'z_spec'
+        cols[f'lowsnr_flag{str_aper}'] = 'flag_lowsnr'
         cols['star_flag'] = 'flag_star'
-        cols['combined_artifact_flag'] = 'flag_artifact'
         if EXTRABAD_USE:
             cols['extrabad_flag'] = 'flag_nearbcg'
-        cols['z_spec'] = 'z_spec'
+        if SB_USE:
+            cols['single_band_flag'] = 'flag_singleband'
+        if FLAG_CLEANED:
+            cols['FLAG_CLEAN'] = 'flag_clean'
+        cols['combined_artifact_flag'] = 'flag_artifact'
+        if COVERAGE_USE:
+            cols[f'{COV_NAME}_coverage_flag{str_aper}'] = f'flag_{COV_NAME.lower()}_coverage'
+        cols[f'use_phot{str_aper}'] = 'use_phot'
+        if COVERAGE2_USE:
+            cols[f'{COV2_NAME}_coverage_flag{str_aper}'] = f'flag_{COV2_NAME.lower()}_coverage'
+        if NBANDS_USE:
+            print(NBANDS_NAME_str)
+            cols[f'n_bands{NBANDS_NAME_str}{str_aper}'] = f'n_bands{NBANDS_NAME_str}'
+        if NBANDS2_USE:
+            cols[f'n_bands{NBANDS2_NAME_str}{str_aper}'] = f'n_bands{NBANDS2_NAME_str}'
+        cols['FLAG_DEBLEND'] = 'flag_deblend'
+        cols[f'{KRON_MATCH_BAND}_FLAG_KRON_APER{str_aper}'] = 'flag_kron'
+        cols[f'{KRON_MATCH_BAND}_USE_CIRCLE_APER{str_aper}'] = 'use_circle' # where kron radius is not used.
+
 
         subcat = maincat[list(cols.keys())].copy()
         subcat.meta['APER_DIAM'] = apersize
@@ -798,42 +1089,43 @@ for apersize in PHOT_APER:
             if 'f_' in newcol:
                 print(f'      {np.nansum(np.isfinite(subcat[newcol]))} fluxes measured ({np.nansum(subcat[newcol]>0)} > 0)')
 
+
         if XCAT_FILENAME is not None:
             # Crossmatch to DR1 and make a new column (ID + radius)
-            from catalog_tools import crossmatch
+            from webb_tools import crossmatch
             from astropy.table import Table, Column, MaskedColumn
             cat_old = Table.read(XCAT_FILENAME)
-            mcat_new, mcat_old, idx1, idx2, dsky  = crossmatch(subcat, cat_old, thresh=[XCAT_RAD*u.arcsec], plot=True, return_idx=True)
+            mcat_new, mcat_old, idx1, idx2, sep = crossmatch(subcat, cat_old, thresh=[XCAT_RAD*u.arcsec], plot=True, return_idx=True, return_sep=True)
             ids = np.zeros(len(subcat))
             ids[idx1] = cat_old[XCAT_NAME[0]][idx2]
-            matchrad = np.zeros(len(subcat))
-            matchrad[idx1] = dsky[idx1]
+            matchrad = np.zeros(len(subcat)) # arcsec
+            matchrad[idx1] = sep
             subcat.add_column(MaskedColumn(ids, name=f'id_{XCAT_NAME[1]}', mask=ids<=0, dtype='i4'))
             subcat.add_column(MaskedColumn(matchrad*u.arcsec, name=f'match_radius_{XCAT_NAME[1]}', mask=ids<=0))
 
         if XCAT2_FILENAME is not None:
             # Crossmatch to DR1 and make a new column (ID + radius)
-            from catalog_tools import crossmatch
+            from webb_tools import crossmatch
             from astropy.table import Table, Column, MaskedColumn
             cat_old = Table.read(XCAT2_FILENAME)
-            mcat_new, mcat_old, idx1, idx2, dsky  = crossmatch(subcat, cat_old, thresh=[XCAT2_RAD*u.arcsec], plot=True, return_idx=True)
+            mcat_new, mcat_old, idx1, idx2, sep = crossmatch(subcat, cat_old, thresh=[XCAT2_RAD*u.arcsec], plot=True, return_idx=True, return_sep=True)
             ids = np.zeros(len(subcat))
             ids[idx1] = cat_old[XCAT2_NAME[0]][idx2]
-            matchrad = np.zeros(len(subcat))
-            matchrad[idx1] = dsky[idx1]
+            matchrad = np.zeros(len(subcat)) # arcsec
+            matchrad[idx1] = sep
             subcat.add_column(MaskedColumn(ids, name=f'id_{XCAT2_NAME[1]}', mask=ids<=0, dtype='i4'))
             subcat.add_column(MaskedColumn(matchrad*u.arcsec, name=f'match_radius_{XCAT2_NAME[1]}', mask=ids<=0))
 
         if XCAT3_FILENAME is not None:
             # Crossmatch to DR1 and make a new column (ID + radius)
-            from catalog_tools import crossmatch
+            from webb_tools import crossmatch
             from astropy.table import Table, Column, MaskedColumn
             cat_old = Table.read(XCAT3_FILENAME)
-            mcat_new, mcat_old, idx1, idx2, dsky  = crossmatch(subcat, cat_old, thresh=[XCAT3_RAD*u.arcsec], plot=True, return_idx=True)
+            mcat_new, mcat_old, idx1, idx2, sep = crossmatch(subcat, cat_old, thresh=[XCAT3_RAD*u.arcsec], plot=True, return_idx=True, return_sep=True)
             ids = np.zeros(len(subcat))
             ids[idx1] = cat_old[XCAT3_NAME[0]][idx2]
-            matchrad = np.zeros(len(subcat))
-            matchrad[idx1] = dsky[idx1]
+            matchrad = np.zeros(len(subcat)) # arcsec
+            matchrad[idx1] = sep
             subcat.add_column(MaskedColumn(ids, name=f'id_{XCAT3_NAME[1]}', mask=ids<=0, dtype='i4'))
             subcat.add_column(MaskedColumn(matchrad*u.arcsec, name=f'match_radius_{XCAT3_NAME[1]}', mask=ids<=0))
 
@@ -841,22 +1133,29 @@ for apersize in PHOT_APER:
         # Kill any weight that has no flux
         for coln in subcat.colnames:
             if 'f_' in coln:
-                badsel = np.isnan(subcat[coln]) | ~np.isfinite(subcat[coln])
+                badsel = np.isnan(subcat[coln]) | ~np.isfinite(subcat[coln])# | np.ma.is_masked(subcat[coln])
                 subcat[coln.replace('f_', 'w_')][badsel] = np.nan
+                # subcat[coln.replace('f_', 'w_')] = np.ma.array(subcat[coln.replace('f_', 'w_')],
+                #                                                mask=badsel, fill_value=np.nan)
+                # subcat[coln.replace('f_', 'w_')] = MaskedColumn(subcat[coln.replace('f_', 'w_')], 
+                #                                                 mask=badsel, fill_value=np.nan)
+
 
         fluxes = np.array([subcat[coln] for coln in subcat.colnames if 'f_' in coln])
-        badsel = np.nansum(np.isfinite(fluxes), 0) == 0
+        badsel = np.nansum(np.isfinite(fluxes) | (fluxes > 0), 0) == 0
         print(f'Found {np.sum(badsel)} objects with NO viable photometry whatsoever. {np.sum(badsel & (subcat["use_phot"]==0))} already flagged. Flagging rest.')
         subcat['use_phot'][badsel] = 0
         subcat.add_column(Column(np.where(badsel, 1, 0), name='flag_nophot', dtype='i4'), 1+subcat.colnames.index('use_phot'))
         for coln in subcat.colnames:
             if 'radius' in coln:
                 subcat[coln][badsel] = np.nan
+                # subcat[coln] = np.ma.array(subcat[coln], mask=badsel, fill_value=np.nan)
+                # subcat[coln] = MaskedColumn(subcat[coln], mask=badsel, fill_value=np.nan)
 
         str_aper = str_aper.replace('_', '')
         if len(str_aper) == 2:
             str_aper += '0' # 07 -> 070
         sub_outfilename = outfilename.replace('COMBINED', f'D{str_aper}')
-        sub_outfilename = sub_outfilename.replace(DET_NICKNAME+'_K', f"{PROJECT}_v{VERSION}_{DET_NICKNAME.split('_')[0]}_K")
-        subcat.write(sub_outfilename, overwrite=True)
+        sub_outfilename = sub_outfilename.replace(DET_NICKNAME+'_K', f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K")
+        subcat.write(sub_outfilename, overwrite=True, serialize_method='data_mask')
         print('Wrote formatted combined catalog to ', sub_outfilename)

@@ -1,10 +1,34 @@
-astropy==5.3.1
-eazy==0.6.5.dev1+g9809a6c.d20230411
-extinction==0.4.6
-matplotlib==3.7.2
-numpy==1.25.1
-photutils==1.8
-scipy==1.11.1
-sep==1.2.1
-sfdmap==0.1.1
-tqdm==4.65.0
+# aperpy dependencies
+# Direct imports found in bin/, config/, and src/. Versions are those tested in .venv (Python 3.13).
+# Transitive dependencies (e.g. pyerfa, pillow) are installed automatically by pip.
+
+# Core scientific stack
+numpy==2.1.0
+scipy==1.15.2
+matplotlib==3.10.1
+tqdm==4.67.1
+alive-progress==3.2.0
+
+# Astronomy
+astropy==7.0.1
+astroquery==0.4.9.post1
+photutils==2.2.0
+regions==0.10
+sep==1.4.1
+astro-sedpy==0.3.2
+extinction==0.4.7
+sfdmap2==0.2.2.post3
+
+# Image processing / geometry
+scikit-image==0.25.2
+opencv-python==4.10.0.84
+shapely
+
+# Photometric redshifts (EAZY needs dust_attenuation from GitHub and h5py for eazy.hdf5)
+eazy==0.8.5
+h5py==3.13.0
+dust_attenuation @ git+https://github.com/karllark/dust_attenuation.git@02a1067a555562adb5ec74766d0569f6eb9de87d
+
+# Optional (imported lazily; only needed for specific functions in src/webb_tools.py)
+# webbpsf   # get_webbpsf(): model JWST PSFs (now renamed 'stpsf')
+# pyia      # Gaia proper-motion handling; falls back to astropy if missing

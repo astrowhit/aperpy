@@ -7,29 +7,33 @@ import astropy.units as u
 import sep
 import os, sys, glob
 from astropy.convolution import Gaussian2DKernel, Tophat2DKernel
-from regions import EllipseSkyRegion, Regions, CircleSkyRegion
-from webb_tools import empty_apertures, compute_isofluxes, find_friends, to_native_byteorder
+from regions import EllipseSkyRegion, Regions
+from webb_tools import empty_apertures, fit_apercurve, compute_isofluxes, find_friends, crossmatch
+import gc
 
 import sys
 PATH_CONFIG = sys.argv[1]
 sys.path.insert(0, PATH_CONFIG)
 
 from config import TARGET_ZP, PHOT_APER, PHOT_AUTOPARAMS, PHOT_FLUXRADIUS, DETECTION_PARAMS, SKYEXT,\
-         DIR_IMAGES, PHOT_ZP, FILTERS, DIR_OUTPUT, DIR_CATALOGS, IS_COMPRESSED, PIXEL_SCALE, PHOT_KRONPARAM,\
-             USE_COMBINED_KRON_IMAGE, KRON_COMBINED_BANDS, KRON_ZPT, PHOT_EMPTYAPER_DIAMS
+        DIR_IMAGES, PHOT_ZP, FILTERS, DIR_OUTPUT, DIR_CATALOGS, IS_COMPRESSED, PIXEL_SCALE, PHOT_KRONPARAM,\
+        USE_COMBINED_KRON_IMAGE, KRON_COMBINED_BANDS, KRON_ZPT, PHOT_EMPTYAPER_DIAMS, USE_EXPTIME, DETECTION_GROUPS,\
+        OVERWRITE, ID_FLOOR, XCAT_FILENAMES_MAIN, XCAT_NAME_MAIN, XCAT_RAD_MAIN, FLAG_CLEANED, \
+        KRON_SUBAPER_MAX, KRON_MASKBLENDS, GROW_SEGMAP
 
 # MAIN PARAMETERS
 DET_NICKNAME = sys.argv[2]
 KERNEL = sys.argv[3]
 
 def find_one(pattern):
-    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu)
-    hits = glob.glob(pattern)
+    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu);
+    # '.fits*' also matches backups such as 'sci.fits.gz.og', so keep only real FITS files
+    hits = [h for h in glob.glob(pattern) if h.endswith(('.fits', '.fits.gz'))]
     if len(hits) != 1:
         sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
     return hits[0]
 
-DET_TYPE = 'noise-equal'
+DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
 if not os.path.exists(FULLDIR_CATALOGS):
     os.mkdir(FULLDIR_CATALOGS)
@@ -51,15 +55,18 @@ def conv_flux(in_zpt, out_zpt=TARGET_ZP):
 
 # READ IN IMAGES
 print('READING DETECTION IMAGES...')
-detsci = to_native_byteorder(fits.getdata(PATH_DETSCI))
+detsci = fits.getdata(PATH_DETSCI)#.byteswap().newbyteorder()
+detsci = detsci.astype(detsci.dtype.newbyteorder('='))
 print(PATH_DETSCI)
 if PATH_DETWHT != 'None':
-    detwht = to_native_byteorder(fits.getdata(PATH_DETWHT))
+    detwht = fits.getdata(PATH_DETWHT)#.byteswap().newbyteorder()
+    detwht = detwht.astype(detwht.dtype.newbyteorder('='))
     print(PATH_DETWHT)
 else:
     detwht = np.ones_like(detsci)
 if PATH_DETMASK != 'None':
-    detmask =  to_native_byteorder(fits.getdata(PATH_DETMASK)).astype(float)
+    detmask =  fits.getdata(PATH_DETMASK)#.byteswap().newbyteorder().astype(float)
+    detmask = detmask.astype(detmask.dtype.newbyteorder('=')).astype(float)
     print(PATH_DETMASK)
 else:
     detmask = np.zeros_like(detsci)
@@ -104,6 +111,7 @@ kerneldict['factor']=1
 
 kernel = np.array(kernel_func(**kerneldict))
 sep.set_extract_pixstack(10000000) # big image...
+sep.set_sub_object_limit(10000)
 del DETECTION_PARAMS['kernelfwhm']
 if 'kerneltype' in DETECTION_PARAMS.keys():
     del DETECTION_PARAMS['kerneltype']
@@ -120,49 +128,147 @@ objects, segmap = sep.extract(
 
 print(f'Detected {len(objects)} objects.')
 
+
 hdul = fits.HDUList()
 hdul.append(fits.ImageHDU(name='SEGMAP', data=segmap, header=dethead))
+SEGMAP_NAME_ORIG = f'{DET_NICKNAME}_SEGMAP_orig.fits'
 SEGMAP_NAME = f'{DET_NICKNAME}_SEGMAP.fits'
 if IS_COMPRESSED:
+     SEGMAP_NAME_ORIG +='.gz'
      SEGMAP_NAME +='.gz'
-hdul.writeto(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME), overwrite=True)
+hdul.writeto(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME_ORIG), overwrite=True)
 
 # CLEAN UP
 catalog = Table(objects)
-catalog.add_column(Column(1+np.arange(len(catalog)), name='ID'), 0)
+idlist_init = 1+np.arange(len(catalog))
+catalog.add_column(Column(idlist_init, name='ID'), 0)
 detcoords = detwcs.pixel_to_world(catalog['x'], catalog['y'])
 catalog['RA'] = [c.ra for c in detcoords]
 catalog['DEC'] = [c.dec for c in detcoords]
+catalog['FLAG_DEBLEND'] = catalog['flag'] & sep.OBJ_MERGED
+
+if FLAG_CLEANED and not DETECTION_PARAMS['clean']:
+    print('Finding would-be cleaned sources...')
+    DETECTION_PARAMS['clean'] = True
+
+    obj_cleaned, _ = sep.extract(
+                detsci,
+                err=deterr,
+                filter_type='matched',
+                filter_kernel=kernel,
+                segmentation_map=True,
+                **DETECTION_PARAMS
+                )
+    
+    clean_cat = Table(obj_cleaned)
+    cleancoords = detwcs.pixel_to_world(clean_cat['x'], clean_cat['y'])
+    clean_cat['RA'] = [c.ra for c in cleancoords]
+    clean_cat['DEC'] = [c.dec for c in cleancoords]
+    
+    xmc,_ = crossmatch(catalog, clean_cat, 
+                        thresh=[0.08*u.arcsec],
+                        unique=True, return_idx=False)
+    
+    is_cleaned = ~np.isin(catalog['ID'], xmc['ID'])
+    print(f'{np.sum(is_cleaned)} removed by cleaning.')
+    catalog['FLAG_CLEAN'] = is_cleaned.astype(int)
+
+    del obj_cleaned
+    del clean_cat
+    del cleancoords
+
+try:
+    XCAT_FILENAMES_MAIN = XCAT_FILENAMES_MAIN[DET_NICKNAME.split('_')[0]]
+except:
+    if XCAT_FILENAMES_MAIN is None:
+        pass
+    else:
+        print('XCAT_FILENAMES_MAIN must be a dict or None, see config')
+        raise
+
+if XCAT_FILENAMES_MAIN is None and ID_FLOOR <= 0:
+    os.rename(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME_ORIG), 
+              os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME))
+
+else:
+    if XCAT_FILENAMES_MAIN is not None:
+
+        print(f'Crossmatching IDs to {os.path.basename(XCAT_FILENAMES_MAIN)}...')
+
+        cat_match = Table.read(XCAT_FILENAMES_MAIN)
+        _,_,idx1,idx2 = crossmatch(catalog, cat_match, 
+                                thresh=[XCAT_RAD_MAIN*u.arcsec],
+                                unique=True, return_idx=True)
+        
+        new_labels=np.full(len(catalog),-99,dtype=int)
+        new_labels[idx1]=cat_match[XCAT_NAME_MAIN][idx2]
+
+        nsources_matched = np.sum(new_labels>0)
+        nsources_unmatched = len(new_labels) - nsources_matched
+
+        new_ids = np.arange(np.max(new_labels)+1,np.max(new_labels)+1+nsources_unmatched,1)
+        new_labels[new_labels<0] = new_ids
+
+    else:
+        print(f'\n Adding ID floor of {ID_FLOOR}...')
+        new_labels = idlist_init + ID_FLOOR
+
+    catalog['ID'] = new_labels.astype(np.int32)
+    catalog.sort('ID')
+
+    mapping = Table({'old_ids':idlist_init, 'new_ids':new_labels})
+    mapping.write(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_NEW_ID_MAPPING.txt'),
+                  overwrite=True, format='ascii')
+
+    # label_mapping = {id_o:id_n for id_o,id_n in zip(idlist_init, new_labels)}
+    # label_mapping[0] = 0
+
+    # segmap_new = np.vectorize(label_mapping.get)(segmap)
+    # segmap = np.copy(segmap_new).astype(np.int32)
+    # del segmap_new
+
+    # relabel through a lookup array: old IDs are 1..N and 0 is sky, so lut[segmap] is exact
+    # (np.vectorize over a dict took hours on a 1e8-pixel segmap)
+    lut = np.zeros(int(np.max(idlist_init)) + 1, dtype=np.int32)
+    lut[idlist_init] = new_labels
+    segmap = lut[segmap]
+    gc.collect()
+
+    hdul['SEGMAP'].data = segmap
+    hdul.writeto(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME), overwrite=True)
 
 print('CONSTRUCTING ASSOCIATION TABLE OF NEIGHBORS...')
-friends = find_friends(segmap)
+friends = find_friends(segmap, grow=GROW_SEGMAP)
 import pickle
 with open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_friends.pickle'), 'wb') as handle:
     pickle.dump(friends, handle, protocol=pickle.HIGHEST_PROTOCOL)
 
 print('BUILDING REGION FILE...')
 regs = []
+detcoords = detwcs.pixel_to_world(catalog['x'], catalog['y'])
 for coord, obj in zip(detcoords, catalog):
     width = 2*obj['a'] * pixel_scale / 3600. * u.deg
     height = 2*obj['b'] * pixel_scale / 3600. * u.deg
     angle = np.rad2deg(obj['theta']) * u.deg
     objid = str(obj['ID'])
     regs.append(EllipseSkyRegion(coord, width, height, angle, meta={'label':objid}))
+# regs = np.array(regs) # delete for numpy 2.0 version of regions
 bigreg = Regions(regs)
 bigreg.write(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_OBJECTS.reg'), overwrite=True, format='ds9')
 
 segmap[np.isnan(detsci)] = -99
+del detsci
 del detwht
 del detmask
 del deterr
 
+# WRITE OUT
+print(f'DONE. Writing out detection-only catalog.')
+DETCATALOG_NAME = f'{DET_NICKNAME}_DET_CATALOG.fits'
+catalog.write(os.path.join(FULLDIR_CATALOGS, DETCATALOG_NAME), overwrite=True)
+del catalog
+
 if FILTERS is None:
-    # WRITE OUT
-    print(f'DONE. Writing out catalog.')
-    DETCATALOG_NAME = f'{DET_NICKNAME}_DET_CATALOG.fits'
-    if IS_COMPRESSED:
-        DETCATALOG_NAME += '.gz'
-    catalog.write(os.path.join(FULLDIR_CATALOGS, DETCATALOG_NAME), overwrite=True)
     sys.exit()
 
 PATH_KRONSCI = None
@@ -188,7 +294,6 @@ if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
         for PHOT_NICKNAME in KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]]:
             ext=f'_{KERNEL}-matched'
             dir_weight = DIR_OUTPUT
-            print(DIR_OUTPUT)
             PHOTSCI_NAME = f'*_{PHOT_NICKNAME}_*sci{SKYEXT}{ext}.fits'
             PHOTWHT_NAME = f'*_{PHOT_NICKNAME}_*wht{ext}.fits'
             if IS_COMPRESSED:
@@ -216,34 +321,76 @@ if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
 KRON_MATCH_BAND = None
 USE_FILTERS = FILTERS
 if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
-    KRON_MATCH_BAND = '+'.join(KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]])
-    if '+' not in KRON_MATCH_BAND:
-        KRON_MATCH_BAND = 'sb-' + KRON_MATCH_BAND
+    # kron_bands = KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]]
+    # if len(kron_bands)<=3:
+    #     KRON_MATCH_BAND = '+'.join(kron_bands)
+    #     if '+' not in KRON_MATCH_BAND:
+    #         KRON_MATCH_BAND = 'sb-' + KRON_MATCH_BAND
+    # else:
+    KRON_MATCH_BAND = 'KRON'
     USE_FILTERS = [KRON_MATCH_BAND, ] + list(FILTERS)
+
+USE_APERS = PHOT_APER
+if (KRON_SUBAPER_MAX is not None) & (KRON_MASKBLENDS):
+    USE_APERS.append(KRON_SUBAPER_MAX)
 
 
 for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
     for use_kernel in ('None', KERNEL):
 
-        areas = {}
-        stats = {}
+        photcatalog_name = os.path.join(FULLDIR_CATALOGS, f'{PHOT_NICKNAME}_{DET_NICKNAME}_K{use_kernel}_PHOT_CATALOG.fits')
+        if not OVERWRITE and os.path.exists(photcatalog_name): 
+            print(f'{PHOT_NICKNAME}_{DET_NICKNAME}_K{use_kernel}_PHOT_CATALOG exists, ' 
+                  'I will not overwrite.\nCheck OVERWRITE param in config '
+                  'if this is not the desired effect.')
+            
+            ### BAND-AID for the ONE time I messed up ID matching ###
+            # catalog = Table.read(os.path.join(FULLDIR_CATALOGS, DETCATALOG_NAME))
+            
+            # tabtemp = Table.read(photcatalog_name)
+            # if not np.all((tabtemp['ID'].data - catalog['ID'].data) == 0):
+            #     print('resetting IDs')
+            #     tabtemp['ID'] = new_labels.astype(np.int32)
+            #     tabtemp.sort('ID')
+            #     assert(np.all((tabtemp['ID'].data - catalog['ID'].data) == 0))
+            # if 'FLAG_DEBLEND' in tabtemp.colnames:
+            #     tabtemp['FLAG_DEBLEND'] = catalog['FLAG_DEBLEND']
+            # else:
+            #     tabtemp.add_column(catalog['FLAG_DEBLEND'], tabtemp.colnames.index('DEC')+1)
+            # if FLAG_CLEANED:
+            #     if 'FLAG_CLEAN' in tabtemp.colnames:
+            #         tabtemp['FLAG_CLEAN'] = catalog['FLAG_CLEAN']
+            #     else:
+            #         tabtemp.add_column(catalog['FLAG_CLEAN'], tabtemp.colnames.index('DEC')+2)
+            # tabtemp.write(photcatalog_name, overwrite=True)
+            continue
+
+        # areas = {}
+        # stats = {}
 
         print(PHOT_NICKNAME)
         if PHOT_NICKNAME != KRON_MATCH_BAND:
             skyext = SKYEXT #'_skysubvar'
             ext = ''
-            dir_weight = DIR_IMAGES
             if use_kernel != 'None':
                 ext=f'_{use_kernel}-matched'
                 dir_weight = DIR_OUTPUT
-            print(DIR_OUTPUT)
-            PHOTSCI_NAME = f'*_{PHOT_NICKNAME}_*sci{skyext}{ext}.fits'
-            PHOTWHT_NAME = f'*_{PHOT_NICKNAME}_*wht{ext}.fits'
-            if IS_COMPRESSED:
-                PHOTSCI_NAME += '.gz'
-                PHOTWHT_NAME += '.gz'
+                dir_images = DIR_OUTPUT
+            else:
+                dir_weight = DIR_IMAGES
+                
+                if SKYEXT == '':
+                    dir_images = DIR_IMAGES
+                else:
+                    dir_images = DIR_OUTPUT
+           
+
+            print(dir_images)
+            PHOTSCI_NAME = f'*_{PHOT_NICKNAME}_*sci{skyext}{ext}.fits*'
+            PHOTWHT_NAME = f'*_{PHOT_NICKNAME}_*wht{ext}.fits*'
+
             print(PHOTSCI_NAME)
-            PATH_PHOTSCI = find_one(os.path.join(DIR_OUTPUT, PHOTSCI_NAME))
+            PATH_PHOTSCI = find_one(os.path.join(dir_images, PHOTSCI_NAME))
             PATH_PHOTHEAD = PATH_PHOTSCI
             PATH_PHOTWHT = find_one(os.path.join(dir_weight, PHOTWHT_NAME))
             PATH_PHOTMASK = 'None'
@@ -254,15 +401,24 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
             # 2 FORCED PHOTOMETRY + measurements
             # READ IN IMAGES
             print('READING PHOTOMETRY IMAGES...')
-            photsci = to_native_byteorder(fits.getdata(PATH_PHOTSCI))
+            photsci = fits.getdata(PATH_PHOTSCI)#.byteswap().newbyteorder()
+            photsci = photsci.astype(photsci.dtype.newbyteorder('='))
             print(PATH_PHOTSCI)
-            photwht = to_native_byteorder(fits.getdata(PATH_PHOTWHT))
+            photwht = fits.getdata(PATH_PHOTWHT)#.byteswap().newbyteorder()
+            photwht = photwht.astype(photwht.dtype.newbyteorder('='))
             photmask = np.where((photwht<=0.)|~np.isfinite(photwht), 1., 0.)
+            
             print(PATH_PHOTWHT)
             if PATH_PHOTMASK != 'None':
-                photmask_user = to_native_byteorder(fits.getdata(PATH_PHOTMASK)).astype(float)
+                photmask_user = fits.getdata(PATH_PHOTMASK)#.byteswap().newbyteorder().astype(float)
+                photmask_user = photmask_user.astype(photmask_user.dtype.newbyteorder('=')).astype(float)
                 print(PATH_PHOTMASK)
                 photmask[photmask_user] = 1.
+
+            if USE_EXPTIME:
+                PHOTEXP_NAME = f'*_{PHOT_NICKNAME}_*exp.fits*'
+                PATH_PHOTEXP = find_one(os.path.join(DIR_IMAGES, PHOTEXP_NAME))
+                photexp = fits.getdata(PATH_PHOTEXP)
 
             phothead = fits.getheader(PATH_PHOTHEAD, 0)
             photwcs = WCS(phothead)
@@ -276,73 +432,96 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
         # We actually run AUTO fluxes on each band
         # So just do again for each band and take their coverage -- uber consistent this way.)
         elif PHOT_NICKNAME == KRON_MATCH_BAND:
-                photsci = to_native_byteorder(fits.getdata(PATH_KRONSCI))
-                photerr = to_native_byteorder(fits.getdata(PATH_KRONERR))
-                photwht = np.where(photerr<=0., 0, 1/(photerr**2))
-                phothead = fits.getheader(PATH_KRONSCI, 0)
-                photwcs = WCS(phothead)
-                print(photwcs)
-                PHOT_ZPT = KRON_ZPT
-                photmask = np.where((photerr<=0.)|~np.isfinite(photerr), 1., 0.)
-
+            photsci = fits.getdata(PATH_KRONSCI)#.byteswap().newbyteorder()
+            photsci = photsci.astype(photsci.dtype.newbyteorder('='))
+            photerr = fits.getdata(PATH_KRONERR)#.byteswap().newbyteorder()
+            photerr = photerr.astype(photerr.dtype.newbyteorder('='))
+            photwht = np.where(photerr<=0., 0, 1/(photerr**2))
+            phothead = fits.getheader(PATH_KRONSCI, 0)
+            photwcs = WCS(phothead)
+            print(photwcs)
+            PHOT_ZPT = KRON_ZPT
+            photmask = np.where((photerr<=0.)|~np.isfinite(photerr), 1., 0.)
+            
+            if USE_EXPTIME: photexp = None
 
         # SOME BASIC INFO
         pixel_scale = utils.proj_plane_pixel_scales(photwcs)[0] * 3600
         print(f'Pixel scale: {pixel_scale}')
-        area = np.sum(np.isfinite(photwht) & (photwht > 0.) & ~np.isnan(detsci)) * (pixel_scale  / 3600)**2
+        area = np.sum(np.isfinite(photwht) & (photwht > 0.) & (segmap!=-99)) * (pixel_scale  / 3600)**2
         print(f'Usable area of photometry image: {area} deg2')
-        areas[PHOT_NICKNAME] = area
+        # areas[PHOT_NICKNAME] = area
+
+        catalog = Table.read(os.path.join(FULLDIR_CATALOGS, DETCATALOG_NAME))
 
         # Compute isophotal fluxes based on segmentation
-        if use_kernel == KERNEL:
-            print(f"{PHOT_NICKNAME} :: MEASURING PHOTOMETRY in isophotal segments...")
-            isofluxes = compute_isofluxes(segmap.ravel().astype(np.int64), photsci.ravel().astype(np.float64))
-            catalog[f'FLUX_ISO'] = isofluxes * conv_flux(PHOT_ZPT)
+        # if use_kernel == KERNEL:
+        print(f"{PHOT_NICKNAME} :: MEASURING PHOTOMETRY in isophotal segments...")
+        isoids, isofluxes = compute_isofluxes(segmap.ravel().astype(np.int32), photsci.ravel())
+        assert np.array_equal(isoids, catalog['ID']), 'Catalog IDs do not match the segmentation map!'
+        catalog['FLUX_ISO'] = isofluxes * conv_flux(PHOT_ZPT)
+
+        isoids, isoerrors = compute_isofluxes(segmap.ravel(), (photerr**2).ravel())
+        assert np.array_equal(isoids, catalog['ID']), 'Catalog IDs do not match the segmentation map!'
+        catalog['FLUXERR_ISO'] = np.sqrt(isoerrors) * conv_flux(PHOT_ZPT)
 
         # Hack the x,y coords
-        # origin=0: sep counts pixels from 0, like the detection x,y that RA,DEC were made from
-        xphot,yphot = photwcs.wcs_world2pix(catalog['RA'], catalog['DEC'],0)
-
-        # APERTURE PHOTOMETRY -- NOTE: we do NOT apply ANY masking here. Color apertures are small enough.
-        sep_fluxes = {}
-        for diam in PHOT_APER:
-            rad = diam / 2. / pixel_scale
-            print(f"{PHOT_NICKNAME} :: MEASURING PHOTOMETRY in {diam:2.2f}\" apertures... ({2*rad:2.1f} px)")
-            flux, fluxerr, flag = sep.sum_circle(photsci, xphot, yphot,
-                                                mask = photmask,
-                                                err = photerr, subpix=0,
-                                                r=rad, gain=1.0)
-            
-            badflux = (flux == 0.) | ~np.isfinite(flux) | (flag > 0)
-            badfluxerr = (fluxerr <= 0.) | ~np.isfinite(fluxerr) | (flag > 0)
-            pc_badflux = np.sum(badflux) / len(flux)
-            pc_badfluxerr = np.sum(badfluxerr) / len(flux)
-            pc_ORbad = np.sum(badflux | badfluxerr) / len(flux)
-            pc_ANDbad = np.sum(badflux & badfluxerr) / len(flux)
-            print(f'{pc_badflux*100:2.5f}% have BAD fluxes')
-            print(f'{pc_badfluxerr*100:2.5f}% have BAD fluxerrs')
-            print(f'{pc_ORbad*100:2.5f}% have BAD fluxes OR fluxerrs')
-            print(f'{pc_ANDbad*100:2.5f}% have BAD fluxes AND fluxerrs')
-
-            bad = badflux | badfluxerr
-
-            flux[bad] = np.nan
-            fluxerr[bad] = np.nan
-
-            sep_fluxes[diam] = (flux, fluxerr, flag)
-
-            # show the first 10 objects results:
-            for i in range(3):
-                print("object {:d}: flux = {:f} +/- {:f}".format(i, flux[i], fluxerr[i]))
-
-            catalog[f'FLUX_APER{diam}'] = flux * conv_flux(PHOT_ZPT)
-            catalog[f'FLUXERR_APER{diam}'] = fluxerr * conv_flux(PHOT_ZPT)
-            # catalog[f'MAG_APER{diam}'] = PHOT_ZPT - 2.5*np.log10(flux)
-            # catalog[f'MAGERR_APER{diam}'] = 2.5 / np.log(10) / ( flux / fluxerr )
-            catalog[f'FLAG_APER{diam}'] = flag
+        xphot, yphot = photwcs.wcs_world2pix(catalog['RA'], catalog['DEC'], 0)
+        flag_aperdict = {}
 
         # Compute Kron, flux radii with and without segmap masking
         for seg, seg_id, ext in ((None, None, ''), (segmap, catalog['ID'], '_masked')):
+            
+            sep_fluxes = {}
+
+             # APERTURE PHOTOMETRY -- NOTE: we DO apply masking here
+            for diam in USE_APERS:
+                rad = diam / 2. / pixel_scale
+                print(f"{PHOT_NICKNAME} :: MEASURING{ext.replace('_',' ').upper()} PHOTOMETRY in {diam:2.2f}\" apertures... ({2*rad:2.1f} px)")
+                flux, fluxerr, flag = sep.sum_circle(photsci, xphot, yphot,
+                                                    mask = photmask,
+                                                    err = photerr, subpix=0,
+                                                    r=rad, gain=1.0,
+                                                    segmap=seg, seg_id=seg_id)
+                if ext == '':
+                    flag_aperdict[diam] = flag
+                
+                flag_apers = flag_aperdict[diam]
+
+                badflux = (flux == 0.) | ~np.isfinite(flux) | (flag_apers > 0)
+                badfluxerr = (fluxerr <= 0.) | ~np.isfinite(fluxerr) | (flag_apers > 0)
+                pc_badflux = np.sum(badflux) / len(flux)
+                pc_badfluxerr = np.sum(badfluxerr) / len(flux)
+                pc_ORbad = np.sum(badflux | badfluxerr) / len(flux)
+                pc_ANDbad = np.sum(badflux & badfluxerr) / len(flux)
+                print(f'{pc_badflux*100:2.5f}% have BAD fluxes')
+                print(f'{pc_badfluxerr*100:2.5f}% have BAD fluxerrs')
+                print(f'{pc_ORbad*100:2.5f}% have BAD fluxes OR fluxerrs')
+                print(f'{pc_ANDbad*100:2.5f}% have BAD fluxes AND fluxerrs')
+
+                bad = badflux | badfluxerr
+
+                flux[bad] = np.nan
+                fluxerr[bad] = np.nan
+                # flux = np.ma.array(flux, mask=bad, fill_value=np.nan)
+                # fluxerr = np.ma.array(fluxerr, mask=bad, fill_value=np.nan)
+
+                sep_fluxes[diam] = (flux, fluxerr, flag)
+
+                # show the first 10 objects results:
+                for i in range(3):
+                    print("object {:d}: flux = {:f} +/- {:f}".format(i, flux[i], fluxerr[i]))
+
+                catalog[f'FLUX_APER{diam}{ext}'] = flux * conv_flux(PHOT_ZPT)
+                catalog[f'FLUXERR_APER{diam}{ext}'] = fluxerr * conv_flux(PHOT_ZPT)
+                # catalog[f'FLUX_APER{diam}{ext}'] = MaskedColumn(flux * conv_flux(PHOT_ZPT),
+                #                                                 mask=bad, fill_value=np.nan)
+                # catalog[f'FLUXERR_APER{diam}{ext}'] = MaskedColumn(fluxerr * conv_flux(PHOT_ZPT),
+                #                                                    mask=bad, fill_value=np.nan)
+                # catalog[f'MAG_APER{diam}'] = PHOT_ZPT - 2.5*np.log10(flux)
+                # catalog[f'MAGERR_APER{diam}'] = 2.5 / np.log(10) / ( flux / fluxerr )
+                catalog[f'FLAG_APER{diam}{ext}'] = flag
+
             if use_kernel == KERNEL:
                 # KRON RADII AND MAG_AUTO
                 print(f"{PHOT_NICKNAME} :: MEASURING PHOTOMETRY in kron-corrected AUTO apertures...")
@@ -374,6 +553,8 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
 
                 flux[bad] = np.nan
                 fluxerr[bad] = np.nan
+                # flux = np.ma.array(flux, mask=bad, fill_value=np.nan)
+                # fluxerr = np.ma.array(fluxerr, mask=bad, fill_value=np.nan)
 
                 flag |= krflag  # combine flags into 'flag'
 
@@ -381,6 +562,10 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
 
                 catalog[f'FLUX_AUTO{ext}'] = flux * conv_flux(PHOT_ZPT)
                 catalog[f'FLUXERR_AUTO{ext}'] = fluxerr * conv_flux(PHOT_ZPT)
+                # catalog[f'FLUX_AUTO{ext}'] = MaskedColumn(flux * conv_flux(PHOT_ZPT),
+                #                                           mask=bad, fill_value=np.nan)
+                # catalog[f'FLUXERR_AUTO{ext}'] = MaskedColumn(fluxerr * conv_flux(PHOT_ZPT),
+                #                                              mask=bad, fill_value=np.nan)
                 # catalog[f'MAG_AUTO{ext}'] = PHOT_ZPT - 2.5*np.log10(flux)
                 # catalog[f'MAGERR_AUTO{ext}'] = 2.5 / np.log(10) / ( flux / fluxerr )
                 catalog[f'KRON_RADIUS{ext}'] = kronrad
@@ -405,35 +590,92 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
         photwht_corr = photwht / (conv_flux(PHOT_ZPT)**2) # puts all weights (incl. errors later on) in the requested target units!
         srcmedwht = np.nan * np.ones(len(catalog))
         srcmeanwht = np.nan * np.ones(len(catalog))
+        if PHOT_NICKNAME != KRON_MATCH_BAND and USE_EXPTIME:
+            srcmedexp = np.nan * np.ones(len(catalog))
+            srcmeanexp = np.nan * np.ones(len(catalog))
+
         for i, (ixphot, iyphot) in enumerate(zip(xphot, yphot)):
             intx, inty = int(ixphot), int(iyphot)
             boxwht = photwht_corr[inty-4:inty+5, intx-4:intx+5]
             srcmedwht[i] = np.nanmedian(boxwht[boxwht>0])
             srcmeanwht[i] = np.nanmean(boxwht[boxwht>0])
+            
+            if PHOT_NICKNAME != KRON_MATCH_BAND and USE_EXPTIME:
+                boxexp = photexp[inty-4:inty+5, intx-4:intx+5]
+                srcmedexp[i] = np.nanmedian(boxexp[boxexp>0])
+                srcmeanexp[i] = np.nanmean(boxexp[boxexp>0])
 
         srcmeanwht[srcmeanwht<=0.] = np.nan
         srcmedwht[srcmedwht<=0.] = np.nan
-
-        catalog['SRC_MEDWHT'] = srcmedwht
-        catalog['SRC_MEANWHT'] = srcmeanwht
+        # srcmeanwht = np.ma.array(srcmeanwht, mask=srcmeanwht<=0., 
+        #                          fill_value=np.nan)
+        # srcmedwht = np.ma.array(srcmedwht, mask=srcmedwht<=0., 
+        #                          fill_value=np.nan)
+        # catalog['SRC_MEDWHT'] = MaskedColumn(srcmedwht, mask=srcmeanwht<=0.,
+        #                                      fill_value=np.nan)
+        # catalog['SRC_MEANWHT'] = MaskedColumn(srcmeanwht, mask=srcmedwht<=0.,
+        #                                       fill_value=np.nan)
+        catalog['SRC_MEDWHT'] = srcmeanwht
+        catalog['SRC_MEANWHT'] = srcmedwht
         catalog['MED_WHT'] = np.nanmedian(photwht_corr[photwht_corr>0])
         catalog['MAX_WHT'] = np.nanpercentile(photwht_corr[photwht_corr>0], 99)
 
+        if PHOT_NICKNAME != KRON_MATCH_BAND and USE_EXPTIME:
+            srcmeanexp[srcmeanexp<=0.] = np.nan
+            srcmedexp[srcmedexp<=0.] = np.nan
+            # srcmeanexp = np.ma.array(srcmeanexp, mask=srcmeanexp<=0., 
+            #                      fill_value=np.nan)
+            # srcmedexp = np.ma.array(srcmedexp, mask=srcmedexp<=0., 
+            #                         fill_value=np.nan)
+            # catalog['SRC_MEDEXP'] = MaskedColumn(srcmedexp, mask=srcmeanexp<=0.,
+            #                                      fill_value=np.nan)
+            # catalog['SRC_MEANEXP'] = MaskedColumn(srcmeanexp, mask=srcmedexp<=0.,
+            #                                       fill_value=np.nan)
+            catalog['SRC_MEDEXP'] = srcmedexp
+            catalog['SRC_MEANEXP'] = srcmeanexp
+
         # COMPUTE EMPTY APERTURE ERRORS + SAVE TO MASTER FILE
-        empty_aper = list(PHOT_APER)+list(PHOT_EMPTYAPER_DIAMS)
+        empty_aper = list(USE_APERS)+list(PHOT_EMPTYAPER_DIAMS)
         empty_aper = np.sort(empty_aper)
         plotname = os.path.join(FULLDIR_CATALOGS, f'figures/{PHOT_NICKNAME}_K{use_kernel}_emptyaper.pdf')
         noise_equal = photsci * np.sqrt(photwht)
         noise_equal[photwht<=0] = 0.
-        stats[PHOT_NICKNAME] = empty_apertures(noise_equal, photwht, segmap, N=int(1e4), pixscl=PIXEL_SCALE,
-                                            aper=empty_aper, plotname=plotname)
+        del photsci
+        del photerr
+        del photmask
+        del photwht_corr
+
 
         # WRITE OUT
-        print(f'DONE. Writing out catalog.')
-        catalog.write(os.path.join(FULLDIR_CATALOGS, f'{PHOT_NICKNAME}_{DET_NICKNAME}_K{use_kernel}_PHOT_CATALOG.fits'), overwrite=True)
+        print(f'DONE. Writing out {PHOT_NICKNAME}-K{use_kernel} catalog.')
+        catalog.write(photcatalog_name, overwrite=True, serialize_method='data_mask')
+        del catalog
 
-        np.save(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_{PHOT_NICKNAME.lower()}_emptyaper_stats.npy'), stats)
-        with open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_{PHOT_NICKNAME.lower()}_AREAS.dat'), 'w') as f:
-            area = areas[PHOT_NICKNAME]
-            f.write(f'{PHOT_NICKNAME} {area}')
-            f.write('\n')
+        if use_kernel==KERNEL:
+            stats = empty_apertures(noise_equal, photwht, segmap, N=int(1e4), pixscl=PIXEL_SCALE,
+                                    aper=empty_aper, plotname=plotname)
+            
+            plotname = os.path.join(FULLDIR_CATALOGS, f'figures/aper_{PHOT_NICKNAME}_nmad.pdf')
+            p, pcov, sigma1 = fit_apercurve(stats, plotname=plotname, stat_type=['fit_std'], pixelscale=PIXEL_SCALE)
+            alpha, beta = p['fit_std']
+            sig1 = sigma1['fit_std']
+            stats['apercurve'] = {'alpha': alpha, 'beta': beta, 'sigma1': sig1}
+
+            stats_name = os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_{PHOT_NICKNAME.lower()}_emptyaper_stats.npy')
+            # if ind==0 and use_kernel=='None':
+            #     stats={}
+            # else:
+            #     stats=np.load(stats_name,allow_pickle=True).item()
+            # stats[PHOT_NICKNAME]=ea_stat
+            # del ea_stat
+            np.save(stats_name, stats)
+            del stats
+            
+            with open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_{PHOT_NICKNAME.lower()}_AREAS.dat'), 'w') as f:
+                # area = areas[PHOT_NICKNAME]
+                f.write(f'{PHOT_NICKNAME} {area}')
+                f.write('\n')
+
+        del noise_equal
+        del photwht
+        gc.collect()

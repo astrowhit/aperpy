@@ -1,11 +1,19 @@
 ### Welcome to the documentation for Aperpy!
 (Another aPERture Photometry code in pYthon)
 
+![alt text](https://media1.tenor.com/m/mLLwCJYYRrgAAAAd/we-are-open-sponge.gif)
+
 Aperpy is a front-to-back aperture photometry pipeline written in python aimed at deep space-based galaxy fields. It uses pythonic Source Extractor (SEP, [Barbary et al. 2016](https://ui.adsabs.harvard.edu/abs/2016JOSS....1...58B/abstract)) to detect sources in a noise-equalized (i.e. inverse variance weighted) detection image, resamples images to a common pixel scale, builds emperical PSFs from point sources and corresponding matching kernels, measures photometry in a number of apertures including Kron-like 'AUTO' ellipses, auto-selects the most suitable aperture for a given source size, flags stars and artifacts, prepares ready-to-use output catalogs, and even run EAZY ([Brammer et al. 2008](https://ui.adsabs.harvard.edu/abs/2008ApJ...686.1503B/abstract)). A number of diagnostic figures are provided as output. 
 
 Methodology was adapted mainly from [Whitaker et al. 2011](https://ui.adsabs.harvard.edu/abs/2011ApJ...735...86W/abstract) and [Labbe et al. 2003](https://ui.adsabs.harvard.edu/abs/2003AJ....125.1107L/abstract). Currently it is designed for use with JWST and HST data, although extensions are possible. 
 
 This software is being actively developed. Comments, questions, and pull requests are welcome. We strongly recommend that interested users get in touch with us before diving in: [john.weaver.astro@gmail.com](mailto:john.weaver.astro@gmail.com). Install is as simple as downloading this repository and installing dependecies as necessary. Please see the 'requirements.txt' file for dependecies. The 'bin/examples.py' file provides an example of how aperpy may be used, with user configuration hosted in 'config/config.py'.
+
+#### Band names
+
+Bands are named as in the instrument documentation, lower case in `FILTERS` and in image file names. Two instruments share band names with others, so they carry a suffix: WFC3/UVIS bands end in `u` (`f606wu`) and NIRISS imaging bands end in `n` (`f444wn`, `f158mn`). List them in `FILTERS_UVIS` and `FILTERS_NIRISS` in the config; the EAZY translate file should map NIRISS bands to the `jwst_niriss_*` curves (`FILTER.RES.latest` 350–361).
+
+Total-flux corrections extend each PSF's curve of growth beyond 1" with tabulated encircled energies in `config/`, one table per instrument (NIRCam SW and LW, WFC3/IR, ACS, WFC3/UVIS, NIRISS); `webb_tools.get_ee` picks the table from the band and strips the suffix to find its column. `Encircled_Energy_NIRISS_ETCv2.txt` is built by `bin/make_niriss_ee_table.py` from the JDox `NIRISS_EEdata.txt`. The build relabels the five medium bands that the JDox file calls `...W`, converts radii from pixels to arcsec at 0.0656"/px, continues the F444W curve beyond 1.2" with the shape of its F430M and F480M neighbours, and makes every curve non-decreasing. Some columns of `Encircled_Energy_UVIS_ETCv2.txt` still decrease with radius. `tests/test_encircled_energy.py` checks the tables and the band lookup.
 
 If you use the software, please cite [Weaver et al. 2023](https://ui.adsabs.harvard.edu/abs/2023arXiv230102671W/abstract):
 
