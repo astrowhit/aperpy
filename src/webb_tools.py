@@ -357,7 +357,7 @@ def measure_cog(sci_cutout, pos):
 
 # Compute COG for PSF
 def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=None, norm_rad=1.0):
-    pos = np.shape(psfmodel)[0]/2.,  np.shape(psfmodel)[1]/2.
+    pos = np.shape(psfmodel)[0]//2,  np.shape(psfmodel)[1]//2
     radii, cog = measure_cog(psfmodel, pos)
     radii *= pixel_scale
 
