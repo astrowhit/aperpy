@@ -236,7 +236,7 @@ if KRON_MASKBLENDS:
     assoc = pickle.load(open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_friends.pickle'), 'rb'))
     for i, id in enumerate(maincat['ID']):
         if len(assoc[id]) == 0: continue # it has no friends :(
-        has_friends[i] == True
+        has_friends[i] = True
         friends = np.isin(maincat['ID'], assoc[id])
         is_dominant[i] = np.all(isofluxes[i] > isofluxes[friends])
     kronrad_area = np.pi * (maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}'] * PIXEL_SCALE)**2
