@@ -488,7 +488,7 @@ def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=No
         ok = radii<norm_rad
         radii = radii[ok]
         cog = cog[ok]
-        cog *= large_ee[np.argmin(np.abs(large_rad-norm_rad))] / cog[-1]
+        cog *= np.interp(norm_rad, large_rad, large_ee) / cog[-1]
         radii = np.array(list(radii)+list(large_rad[large_rad>norm_rad]))
         cog_norm = np.array(list(cog)+list(large_ee[large_rad>norm_rad]))
     else:
