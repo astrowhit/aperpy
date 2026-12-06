@@ -254,7 +254,11 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
     # now do it in parallel
     print(f'Computing photometry in {len(aperrad)} empty aperture sizes...')
     apertures = [CircularAperture(positions, r=r) for r in aperrad]
-    output = aperture_photometry(img, apertures)
+    # positions are only checked to be empty out to the SCI_APER radius: in larger apertures, mask segment and
+    # no-data pixels and scale to the full area, as sep does for the source photometry (mask + segmap);
+    # apertures with more than 5% of their area masked are left out of the statistics below
+    output = aperture_photometry(img, apertures, mask=~checkimg)
+    maskedarea = aperture_photometry((~checkimg).astype(np.float32), apertures)
     print(f'Done!')
 
     aperstats = OrderedDict()
@@ -322,12 +326,13 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
 
     # measure moments + percentiles; AD test
     for i, diam in enumerate(aper):
-        phot = output[f'aperture_sum_{i}'] * zpt_factor
+        area = np.pi * aperrad[i]**2
+        phot = output[f'aperture_sum_{i}'] * zpt_factor * area / (area - maskedarea[f'aperture_sum_{i}'])
         aperstats[diam] = {}
 
         aperstats[diam]['phot'] = phot
 
-        phot = phot[~(np.isnan(phot) | (phot==0))]
+        phot = phot[~(np.isnan(phot) | (phot==0) | (maskedarea[f'aperture_sum_{i}'] > 0.05 * area))]
         print(f'Running statistics on {len(phot)} good measurements')
 
         snmad = mad_std(phot)
