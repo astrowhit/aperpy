@@ -81,19 +81,21 @@ if ITERATE_ZP | ITERATE_ZP_LIKE_GABE:
 if ITERATE_ZP_LIKE_GABE: ITERATE_ZP = False
 
 catalog_path = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_CATALOG.fits")
+catalog = Table.read(catalog_path)
 if EAZY_FLOOR: 
-    catalog = Table.read(catalog_path)
 
     # set 5% error floor for sources with err<0.05*phot
     for col in catalog.colnames:
         if 'f_' in col:
             SN_mask = (catalog[col]/catalog[col.replace('f_','e_')]) > 20
             catalog[col.replace('f_','e_')][SN_mask] = catalog[col][SN_mask]/20
-    catalog_path = catalog_path.replace('.fits', '.ezinput.fits')
-    catalog.write(catalog_path, overwrite=True)
     params['SYS_ERR'] = 0
 
 else: params['SYS_ERR'] = 0.05
+
+# rewrite without the data_mask columns: masked (star-contaminated) fluxes reach EAZY as NaN
+catalog_path = catalog_path.replace('.fits', '.ezinput.fits')
+catalog.write(catalog_path, overwrite=True)
 
 
 params['CATALOG_FILE'] = catalog_path
