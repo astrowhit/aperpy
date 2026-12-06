@@ -12,7 +12,7 @@ alive-progress==3.2.0
 # Astronomy
 astropy==7.0.1
 astroquery==0.4.9.post1
-photutils==2.2.0
+photutils==3.0.0
 regions==0.10
 sep==1.4.1
 astro-sedpy==0.3.2
