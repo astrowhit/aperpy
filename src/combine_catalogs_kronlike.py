@@ -765,8 +765,7 @@ if REGMASK_USE:
         gaiareg = Regions(gaiaregs)
         gaiareg.write(os.path.join(DIR_MASKS, 'gaia.reg'), overwrite=True, format='ds9')
         
-        from webb_tools import make_default_mask, build_star_mask
-        make_default_mask()
+        from webb_tools import build_star_mask
 
         STARMASK_NAME = os.path.join(DIR_MASKS, f"{PROJECT}_{VERSION}")
         
