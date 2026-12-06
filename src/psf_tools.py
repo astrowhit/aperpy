@@ -620,14 +620,23 @@ class PSF():
             # self.cat.pprint_all()
 
 
-    def stack(self,sigma=3,maxiters=1):
+    def stack(self,sigma=3,maxiters=1,core_radius=4):
         iok = np.where(self.ok)[0]
 
         norm = self.cat['phot'][iok]
-        data = self.data_orig[iok].copy()
+        data = self.data[iok].copy()
         for i in np.arange(len(data)): data[i] = data[i]/norm[i]
 
         stack, lo, hi, clipped = sigma_clip_3d(data,sigma=sigma,axis=0,maxiters=maxiters)
+        # no clipping inside core_radius (pixels): there the scatter between the centered stars is set by
+        # their sub-pixel phase and the interpolation, not by outliers, and clipping it biases the core.
+        # Cosmic rays are not a practical concern: the pipeline flags them (ramp jumps, outlier detection
+        # across exposures) and any residual is negligible against these bright stars. The clip outside
+        # the core rejects real sources (neighbors), which is more effective on well-aligned stamps.
+        yy, xx = np.indices(data.shape[1:]) - self.c0
+        core = np.hypot(xx, yy) < core_radius
+        clipped.mask[:, core] = data.mask[:, core]
+        stack = np.mean(clipped, axis=0)
 
         self.clipped = clipped
        # self.clipped[~np.isfinite(self.clipped)] = 0
