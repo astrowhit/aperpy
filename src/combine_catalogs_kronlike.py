@@ -772,7 +772,7 @@ if REGMASK_USE:
         
         for pfilt in FILTERS:  
             fn_mask = f'{STARMASK_NAME}_{pfilt}_starmask_dilated.fits.gz'
-            if filt in FILTERS_TO_SKIP:
+            if pfilt in FILTERS_TO_SKIP:
                 continue
 
             if not os.path.exists(fn_mask) or OVERWRITE: 
