@@ -306,7 +306,7 @@ for i_a, apersize in enumerate(PHOT_APER):
     use_circle |= tot_corr < min_corr # tot_cor still small
     use_circle |= ~np.isfinite(tot_corr) # tot_cor still bad
 
-    sel_badkron[use_circle] = False # don't want overlap between flag_kron and use_circle
+    flag_kron = sel_badkron & ~use_circle # don't want overlap between flag_kron and use_circle
     kronrad_circ[use_circle] = apersize / PIXEL_SCALE / 2.
     # print(apersize, np.sum(use_circle), np.min(kronrad_circ), apersize / PIXEL_SCALE / 2.)
     f_ref_auto[use_circle] = f_ref_aper[use_circle]
@@ -320,7 +320,7 @@ for i_a, apersize in enumerate(PHOT_APER):
     # kronrad = np.ma.array(kronrad, mask=use_circle, fill_value=np.nan)
     # kronrad_circ = np.ma.array(kronrad_circ, mask=use_circle, fill_value=np.nan)
 
-    print(f'Found {np.sum(sel_badkron)} ({np.sum(sel_badkron)/len(sel_badkron)*100:.1f}) objects with unreliable Kron radii (flag_kron==1)')
+    print(f'Found {np.sum(flag_kron)} ({np.sum(flag_kron)/len(flag_kron)*100:.1f}) objects with unreliable Kron radii (flag_kron==1)')
     print(f'Found {np.sum(use_circle)} ({np.sum(use_circle)/len(use_circle)*100:.1f}) objects with small Kron radii (use_circle==1)')
 
     # idx = np.argwhere(tot_corr < min_corr)
@@ -347,7 +347,7 @@ for i_a, apersize in enumerate(PHOT_APER):
     newcoln =f'{KRON_MATCH_BAND}_USE_CIRCLE_APER{str_aper}'
     maincat.add_column(Column(use_circle.astype(int), newcoln))
     newcoln =f'{KRON_MATCH_BAND}_FLAG_KRON_APER{str_aper}'
-    maincat.add_column(Column(sel_badkron.astype(int), newcoln))
+    maincat.add_column(Column(flag_kron.astype(int), newcoln))
     newcoln =f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC_APER{str_aper}'
     # maincat.add_column(Column(kronrad_circ, newcoln))
     maincat.add_column(MaskedColumn(kronrad_circ, newcoln, mask=use_circle,
