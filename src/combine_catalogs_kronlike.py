@@ -534,7 +534,7 @@ if AUTOSTAR_USE:
             maincat.add_column(Column(SEL_AUTOSTAR_FILTER.astype(int), name='auto_nstars'))
         else:
             maincat['auto_nstars'] += SEL_AUTOSTAR_FILTER.astype(int)
-    SEL_AUTOSTAR = SEL_AUTOSTAR_FILTER >= AUTOSTAR_NFILT
+    SEL_AUTOSTAR = maincat['auto_nstars'] >= AUTOSTAR_NFILT
     maincat.add_column(Column(SEL_AUTOSTAR.astype(int), name='auto_stars_flag'))
     print(f'Flagged {np.sum(SEL_AUTOSTAR)} objects as stars from combined star table')
     SEL_STAR |= SEL_AUTOSTAR
