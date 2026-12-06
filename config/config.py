@@ -127,7 +127,7 @@ for nickname in DETECTION_GROUPS:
 
 DETECTION_IMAGES = OrderedDict()
 for group in DETECTION_GROUPS:
-    for filt in DETECTION_GROUPS[group]:
+    for filt in DETECTION_GROUPS[group]['filters']:
         for path in glob.glob(DIR_OUTPUT+'*'):
             if (f'sci{SKYEXT}.fits.gz' in path) & (filt in path):
                 DETECTION_IMAGES[filt] = path
@@ -170,6 +170,8 @@ PSF_DICT = {
     # PSF homogenization
     'method':{}, # method used to homogenize PSF ('pypher' or 'phoutils')
     'pypher_r':{}, # pypher regularization parameter for PSF homogenization
+    'lambda':{}, # Wiener regularization parameter for PSF homogenization
+    'penalty': {}, # regularization penalty operator. 'laplacian' is Pypher-like
     'oversample':{}, # oversampling factor for PSF homogenization
     'alpha':{}, # alpha parameter for photutils SplitCosineBellWindow
     'beta':{}, # beta parameter for photutils SplitCosineBellWindow
