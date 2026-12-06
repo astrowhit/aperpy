@@ -66,6 +66,8 @@ for filename in SCI_FILENAMES:
         print('  using kernel ', fn_kernel.split('/')[-1])
         kernel = fits.getdata(fn_kernel)
         kernel /= np.sum(kernel)
+        missing = fits.getdata(fn_weight) == 0  # pixels where > 5% of |kernel| falls on missing data are unusable
+        unusable = missing | (convolve_func(missing.astype(np.float32), np.abs(kernel) / np.sum(np.abs(kernel)), **convolve_kwargs) > 0.05)
 
         if sci_stale:
             hdul = fits.open(filename)
@@ -73,7 +75,7 @@ for filename in SCI_FILENAMES:
             hdul[0].data = convolve_func(hdul[0].data, kernel, **convolve_kwargs).astype(np.float32)
             print('convolved...')
             hdul_wht = fits.open(fn_weight)
-            hdul[0].data[hdul_wht[0].data==0] = 0.
+            hdul[0].data[unusable] = 0.
             hdul_wht.close()
             hdul.writeto(outsciname, overwrite=True)
             print('Wrote file to ', outsciname)
@@ -90,7 +92,7 @@ for filename in SCI_FILENAMES:
             del weight
             err_conv = convolve_func(err, kernel, **convolve_kwargs).astype(np.float32)
             hdul_wht[0].data = np.where(err_conv==0, 0, 1./(err_conv**2))
-            hdul_wht[0].data[err==0] = 0.
+            hdul_wht[0].data[unusable] = 0.
             hdul_wht.writeto(outwhtname, overwrite=True)
             print('Wrote weight file to ', outwhtname)
             del err
