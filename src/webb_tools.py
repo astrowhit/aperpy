@@ -1518,7 +1518,7 @@ def build_star_mask(sciname, whtname, gaia_table, wcs_table, outname='', cutout_
             pa_offset = 45.
         else:
             pa_offset = 0.
-        spmax = span[idx_sorted[ind]] / np.cos(np.deg2rad((pa_ref+pa_offset) % 45))
+        spmax = span[idx_sorted[ind]] / np.cos(np.deg2rad(45 - abs((pa_ref+pa_offset) % 90 - 45)))
 
         if filt.upper() not in FILTERS_WFC + FILTERS_UVIS:
             spmax *= 2
