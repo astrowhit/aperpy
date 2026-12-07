@@ -620,16 +620,22 @@ class PSF():
             # self.cat.pprint_all()
 
 
-    def stack(self,sigma=3,maxiters=1):
+    def stack(self,sigma=3,maxiters=1,core_radius=4):
         iok = np.where(self.ok)[0]
         print(f'NUMBER OF OK STAMPS: {len(iok)}')
 
         norm = self.cat['phot'][iok]
-        data = self.data_orig[iok].copy()
+        data = self.data[iok].copy() # the centered stamps; data_orig is cut around the peak pixel, up to ~0.9 px off
         for i in np.arange(len(data)): data[i] = data[i]/norm[i]
 
         print(f'NUMBER OF > 0 PIXELS IN PCUBE: {np.sum(data > 0)}')
         stack, lo, hi, clipped = sigma_clip_3d(data,sigma=sigma,axis=0,maxiters=maxiters)
+        # no clipping within core_radius (px): there the star-to-star scatter comes from sub-pixel phase and
+        # interpolation, not outliers, so clipping it selects stars by phase (Labbe, PR #20)
+        yy, xx = np.indices(data.shape[1:]) - self.c0
+        core = np.hypot(xx, yy) < core_radius
+        clipped.mask[:, core] = data.mask[:, core]
+        stack = np.mean(clipped, axis=0)
 
         self.clipped = clipped
 

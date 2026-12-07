@@ -24,6 +24,19 @@ try:
     from config import PSF_EXCLUDE_POSITIONS
 except ImportError:  # older configs predate this option
     PSF_EXCLUDE_POSITIONS = []
+try:
+    from config import PSF_STARCAT_DIR  # reuse candidate-star lists from an earlier run instead of find_stars
+except ImportError:
+    PSF_STARCAT_DIR = None
+
+def existing_starcat(band):
+    # new name '{band}_star_cat.fits', or the pre-aperpy-2 '<image name>_star_cat.fits'; exact band token
+    hits = glob.glob(os.path.join(PSF_STARCAT_DIR, f'{band}_star_cat.fits'))
+    if not hits:
+        hits = glob.glob(os.path.join(PSF_STARCAT_DIR, f'*_{band}_*star_cat.fits'))
+    if len(hits) != 1:
+        sys.exit(f'ERROR :: expected exactly one star catalog for {band} in {PSF_STARCAT_DIR}, found {len(hits)}: {hits}')
+    return hits[0]
 
 def find_one(pattern):
     # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu);
@@ -99,11 +112,17 @@ for pfilt in use_filters:
 
     showme = False
 
-    peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir,
-        label=pfilt, zp=PHOT_ZP[pfilt], range=range, radii=radii,
-        threshold_max=threshold_max, mag_lim=mag_lim, npeaks=npeaks,
-        exclude_positions=PSF_EXCLUDE_POSITIONS)
-    
+    if PSF_STARCAT_DIR is not None:
+        fn_starcat = existing_starcat(pfilt)
+        print(f'Reading candidate stars from {fn_starcat} (PSF_STARCAT_DIR); find_stars not run')
+        peaks = Table.read(fn_starcat)
+        peaks.write(os.path.join(plotdir, f'{pfilt}_star_cat.fits'), overwrite=True) # where AUTOSTAR looks
+    else:
+        peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir,
+            label=pfilt, zp=PHOT_ZP[pfilt], range=range, radii=radii,
+            threshold_max=threshold_max, mag_lim=mag_lim, npeaks=npeaks,
+            exclude_positions=PSF_EXCLUDE_POSITIONS)
+
     print(f'Found {len(peaks)} bright sources')
 
     maglim = MAGLIM

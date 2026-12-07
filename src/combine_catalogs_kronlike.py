@@ -249,8 +249,12 @@ if KRON_MASKBLENDS or (KRON_BADKRON_RULE == 'circle'):
     has_friends = np.zeros(len(isofluxes), dtype=bool)
     import pickle
     assoc = pickle.load(open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_friends.pickle'), 'rb'))
-    # a blend is dominant only if it is also too large for the largest substitute aperture (arcsec)
-    too_large = np.asarray(maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}']) * PIXEL_SCALE > KRON_APERS[-1] / 2
+    # 'subaper': a blend is dominant only if it is also too large for the largest substitute aperture (arcsec);
+    # 'circle' has no substitute apertures and keeps the v5.2 dominance test
+    if KRON_BADKRON_RULE == 'subaper':
+        too_large = np.asarray(maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}']) * PIXEL_SCALE > KRON_APERS[-1] / 2
+    else:
+        too_large = np.ones(len(maincat), dtype=bool)
     for i, id in enumerate(maincat['ID']):
         if len(assoc[id]) == 0: continue # it has no friends :(
         has_friends[i] = True

@@ -33,6 +33,7 @@ USE_CLEANED = True # remove flag_clean=1 sources from use_phot
 PIXEL_SCALE = 0.04 # arcsec / px
 APPLY_MWDUST = 'MEDIAN'
 USE_FFT_CONV = True
+CONV_MISSING_FRAC = 0.05 # matched pixels with more of the |kernel| weight on missing data are set to no data
 
 PHOT_EMPTYAPER_DIAMS = np.linspace(0.16, 1.4, 30)
 PHOT_EMPTYAPER_SEED = 1 # RNG seed for the empty-aperture positions (None: new positions each run)
@@ -157,9 +158,10 @@ FLUX_UNIT = '10*nJy'
 MATCH_BAND = 'f444w' # indicates band used to match PSFs
 PSF_REF_NAME = f'{MATCH_BAND.lower()}_psf.fits'
 MAGLIM = (14,26)
-PSF_EXCLUDE_POSITIONS = [] # e.g., [(x, y, half_width), ...] 
+PSF_EXCLUDE_POSITIONS = [] # e.g., [(x, y, half_width), ...]
 # in 0-indexed pixels of the PSF source images
 # peaks inside these boxes never enter the PSF stack
+PSF_STARCAT_DIR = None # directory of existing candidate-star lists to reuse instead of running find_stars
 PSF_DICT = {
     # oPSF generation
     'cutout_size':{}, # diameter of PSF cutout in arcsec

@@ -12,6 +12,10 @@ sys.path.insert(0, PATH_CONFIG)
 
 from config import DIR_OUTPUT, DIR_IMAGES, DIR_KERNELS, DIR_OUTPUT, FILTERS, USE_FFT_CONV,\
                    WHT_REPLACE, SKYEXT, IS_COMPRESSED, OVERWRITE
+try:
+    from config import CONV_MISSING_FRAC
+except ImportError:  # older configs predate this option
+    CONV_MISSING_FRAC = 0.05
 
 KERNEL = sys.argv[2]
 if SKYEXT == '':
@@ -69,15 +73,22 @@ for filename in SCI_FILENAMES:
         print('  using kernel ', fn_kernel.split('/')[-1])
         kernel = fits.getdata(fn_kernel)
         kernel /= np.sum(kernel)
+        # Missing pixels enter the convolution as zeros, which pulls the science of nearby pixels towards 0 and
+        # inflates their weight. A pixel is unusable if more than CONV_MISSING_FRAC of the absolute kernel weight
+        # falls on missing data (Labbe, PR #18), not only if it is missing itself.
+        with fits.open(fn_weight) as hdul_wht:  # [-1]: the weight may sit in an extension
+            missing = hdul_wht[-1].data == 0
+        abskernel = np.abs(kernel) / np.sum(np.abs(kernel))
+        unusable = missing | (convolve_func(missing.astype(np.float32), abskernel, **convolve_kwargs) > CONV_MISSING_FRAC)
+        print(f'  {np.sum(unusable & ~missing)} pixels next to missing data marked unusable')
+        del missing
 
         if sci_stale:
             hdul = fits.open(filename)
             print('Running science image convolution...')
             hdul[0].data = convolve_func(hdul[0].data, kernel, **convolve_kwargs).astype(np.float32)
             print('convolved...')
-            hdul_wht = fits.open(fn_weight)
-            hdul[0].data[hdul_wht[-1].data==0] = 0.  # [-1]: the weight may sit in an extension
-            hdul_wht.close()
+            hdul[0].data[unusable] = 0.
             hdul.writeto(outsciname, overwrite=True)
             print('Wrote file to ', outsciname)
             hdul.close()
@@ -93,7 +104,7 @@ for filename in SCI_FILENAMES:
             del weight
             err_conv = convolve_func(err, kernel, **convolve_kwargs).astype(np.float32)
             hdul_wht[0].data = np.where(err_conv==0, 0, 1./(err_conv**2))
-            hdul_wht[0].data[err==0] = 0.
+            hdul_wht[0].data[unusable] = 0.
             hdul_wht.writeto(outwhtname, overwrite=True)
             print('Wrote weight file to ', outwhtname)
             del err
