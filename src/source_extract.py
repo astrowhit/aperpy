@@ -619,8 +619,8 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
         #                                      fill_value=np.nan)
         # catalog['SRC_MEANWHT'] = MaskedColumn(srcmeanwht, mask=srcmedwht<=0.,
         #                                       fill_value=np.nan)
-        catalog['SRC_MEDWHT'] = srcmeanwht
-        catalog['SRC_MEANWHT'] = srcmedwht
+        catalog['SRC_MEDWHT'] = srcmedwht
+        catalog['SRC_MEANWHT'] = srcmeanwht
         catalog['MED_WHT'] = np.nanmedian(photwht_corr[photwht_corr>0])
         catalog['MAX_WHT'] = np.nanpercentile(photwht_corr[photwht_corr>0], 99)
 

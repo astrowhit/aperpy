@@ -249,11 +249,13 @@ if KRON_MASKBLENDS or (KRON_BADKRON_RULE == 'circle'):
     has_friends = np.zeros(len(isofluxes), dtype=bool)
     import pickle
     assoc = pickle.load(open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_friends.pickle'), 'rb'))
+    # a blend is dominant only if it is also too large for the largest substitute aperture (arcsec)
+    too_large = np.asarray(maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}']) * PIXEL_SCALE > KRON_APERS[-1] / 2
     for i, id in enumerate(maincat['ID']):
         if len(assoc[id]) == 0: continue # it has no friends :(
         has_friends[i] = True
         friends = np.isin(maincat['ID'], assoc[id])
-        is_dominant[i] = np.all(isofluxes[i] > isofluxes[friends])
+        is_dominant[i] = np.all(isofluxes[i] > isofluxes[friends]) & too_large[i]
     kronrad_area = np.pi * (maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}'] * PIXEL_SCALE)**2
 
     if KRON_BADKRON_RULE == 'subaper':
@@ -330,8 +332,11 @@ for i_a, apersize in enumerate(PHOT_APER):
     use_circle |= tot_corr < min_corr # tot_cor still small
     use_circle |= ~np.isfinite(tot_corr) # tot_cor still bad
 
+    # per aperture: clearing sel_badkron itself would also drop the substitute aperture at every larger aperture
     if KRON_BADKRON_RULE == 'subaper':
-        sel_badkron[use_circle] = False # don't want overlap between flag_kron and use_circle
+        flag_kron = sel_badkron & ~use_circle # don't want overlap between flag_kron and use_circle
+    else: # 'circle': flag_kron marks the bad-Kron sources sent to use_circle (v5.2)
+        flag_kron = sel_badkron.copy()
     kronrad_circ[use_circle] = apersize / PIXEL_SCALE / 2.
     # print(apersize, np.sum(use_circle), np.min(kronrad_circ), apersize / PIXEL_SCALE / 2.)
     f_ref_auto[use_circle] = f_ref_aper[use_circle]
@@ -348,7 +353,7 @@ for i_a, apersize in enumerate(PHOT_APER):
     # kronrad = np.ma.array(kronrad, mask=use_circle, fill_value=np.nan)
     # kronrad_circ = np.ma.array(kronrad_circ, mask=use_circle, fill_value=np.nan)
 
-    print(f'Found {np.sum(sel_badkron)} ({np.sum(sel_badkron)/len(sel_badkron)*100:.1f}) objects with unreliable Kron radii (flag_kron==1)')
+    print(f'Found {np.sum(flag_kron)} ({np.sum(flag_kron)/len(flag_kron)*100:.1f}) objects with unreliable Kron radii (flag_kron==1)')
     print(f'Found {np.sum(use_circle)} ({np.sum(use_circle)/len(use_circle)*100:.1f}) objects with small Kron radii (use_circle==1)')
 
     # idx = np.argwhere(tot_corr < min_corr)
@@ -375,7 +380,7 @@ for i_a, apersize in enumerate(PHOT_APER):
     newcoln =f'{KRON_MATCH_BAND}_USE_CIRCLE_APER{str_aper}'
     maincat.add_column(Column(use_circle.astype(int), newcoln))
     newcoln =f'{KRON_MATCH_BAND}_FLAG_KRON_APER{str_aper}'
-    maincat.add_column(Column(sel_badkron.astype(int), newcoln))
+    maincat.add_column(Column(flag_kron.astype(int), newcoln))
     newcoln =f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC_APER{str_aper}'
     # maincat.add_column(Column(kronrad_circ, newcoln))
     maincat.add_column(MaskedColumn(kronrad_circ, newcoln, mask=use_circle,
@@ -568,7 +573,7 @@ if AUTOSTAR_USE:
             maincat.add_column(Column(SEL_AUTOSTAR_FILTER.astype(int), name='auto_nstars'))
         else:
             maincat['auto_nstars'] += SEL_AUTOSTAR_FILTER.astype(int)
-    SEL_AUTOSTAR = SEL_AUTOSTAR_FILTER >= AUTOSTAR_NFILT
+    SEL_AUTOSTAR = np.asarray(maincat['auto_nstars']) >= AUTOSTAR_NFILT # count over all bands, not the last band
     maincat.add_column(Column(SEL_AUTOSTAR.astype(int), name='auto_stars_flag'))
     print(f'Flagged {np.sum(SEL_AUTOSTAR)} objects as stars from combined star table')
     SEL_STAR |= SEL_AUTOSTAR
@@ -799,14 +804,13 @@ if REGMASK_USE:
         gaiareg = Regions(gaiaregs)
         gaiareg.write(os.path.join(DIR_MASKS, 'gaia.reg'), overwrite=True, format='ds9')
         
-        from webb_tools import make_default_mask, build_star_mask
-        make_default_mask()
+        from webb_tools import build_star_mask
 
         STARMASK_NAME = os.path.join(DIR_MASKS, f"{PROJECT}_{VERSION}")
         
         for pfilt in FILTERS:  
             fn_mask = f'{STARMASK_NAME}_{pfilt}_starmask_dilated.fits.gz'
-            if filt in FILTERS_TO_SKIP:
+            if pfilt in FILTERS_TO_SKIP:
                 continue
 
             if not os.path.exists(fn_mask) or OVERWRITE: 

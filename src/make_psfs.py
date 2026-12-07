@@ -192,8 +192,8 @@ for pfilt in use_filters:
         kernel = block_reduce(kernel,block_size=oversample, func=np.sum)
         kernel /= kernel.sum()
 
-    print(f'Writing {pfilt}-->{MATCH_BAND} kernel to {outname.lower()}')
-    fits.writeto(outname.lower(), np.float32(np.array(kernel/kernel.sum())),overwrite=True)
+    print(f'Writing {pfilt}-->{MATCH_BAND} kernel to {outname}')
+    fits.writeto(outname, np.float32(np.array(kernel/kernel.sum())),overwrite=True)
 
 nfilt = len(use_filters[1:])
 plt.figure(figsize=(30,nfilt*4))
@@ -213,7 +213,7 @@ for i, pfilt in enumerate(use_filters[1:]):
     filt_psf = fits.getdata(psfname)
     filt_psf /= filt_psf.sum()
 
-    kernel = fits.getdata(outname.lower())
+    kernel = fits.getdata(outname)
 
     simple = simple_norm(kernel,stretch='linear',power=1, vmin=-5e-4, vmax=5e-4)
 

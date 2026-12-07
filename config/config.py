@@ -132,7 +132,7 @@ for nickname in DETECTION_GROUPS:
 
 DETECTION_IMAGES = OrderedDict()
 for group in DETECTION_GROUPS:
-    for filt in DETECTION_GROUPS[group]:
+    for filt in DETECTION_GROUPS[group]['filters']:
         for path in glob.glob(DIR_OUTPUT+'*'):
             if (f'sci{SKYEXT}.fits.gz' in path) & (filt in path):
                 DETECTION_IMAGES[filt] = path

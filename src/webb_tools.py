@@ -262,7 +262,11 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
     # now do it in parallel
     print(f'Computing photometry in {len(aperrad)} empty aperture sizes...')
     apertures = [CircularAperture(positions, r=r) for r in aperrad]
-    output = aperture_photometry(img, apertures)
+    # positions are only checked to be empty out to the SCI_APER radius: in larger apertures, mask segment and
+    # no-data pixels and scale to the full area, as sep does for the source photometry (mask + segmap);
+    # apertures with more than 5% of their area masked are left out of the statistics below
+    output = aperture_photometry(img, apertures, mask=~checkimg)
+    maskedarea = aperture_photometry((~checkimg).astype(np.float32), apertures)
     print(f'Done!')
 
     aperstats = OrderedDict()
@@ -330,12 +334,13 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
 
     # measure moments + percentiles; AD test
     for i, diam in enumerate(aper):
-        phot = output[f'aperture_sum_{i}'] * zpt_factor
+        area = np.pi * aperrad[i]**2  # pix^2
+        phot = output[f'aperture_sum_{i}'] * zpt_factor * area / (area - maskedarea[f'aperture_sum_{i}'])
         aperstats[diam] = {}
 
         aperstats[diam]['phot'] = phot
 
-        phot = phot[~(np.isnan(phot) | (phot==0))]
+        phot = phot[~(np.isnan(phot) | (phot==0) | (maskedarea[f'aperture_sum_{i}'] > 0.05 * area))]
         print(f'Running statistics on {len(phot)} good measurements')
 
         snmad = mad_std(phot)
@@ -480,7 +485,7 @@ def get_ee(filt, dir_config=None):
 def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=None, norm_rad=1.0, dir_config=None):
     if pixel_scale is None: pixel_scale = PIXEL_SCALE
 
-    pos = np.shape(psfmodel)[0]/2.,  np.shape(psfmodel)[1]/2.
+    pos = np.shape(psfmodel)[0]//2,  np.shape(psfmodel)[1]//2  # PSF peak pixel (odd stamps); shape/2 was half a pixel off
     radii, cog = measure_cog(psfmodel, pos)
     radii *= pixel_scale
 
@@ -1532,7 +1537,7 @@ def build_star_mask(sciname, whtname, gaia_table, wcs_table, outname='', cutout_
             pa_offset = 45.
         else:
             pa_offset = 0.
-        spmax = span[idx_sorted[ind]] / np.cos(np.deg2rad((pa_ref+pa_offset) % 45))
+        spmax = span[idx_sorted[ind]] / np.cos(np.deg2rad(45 - abs((pa_ref+pa_offset) % 90 - 45)))  # angle to the nearest pixel axis
 
         if filt.upper() not in FILTERS_WFC + FILTERS_UVIS:
             spmax *= 2

@@ -17,7 +17,7 @@ from config import DIR_IMAGES, SW_FILTERS, BLOCK_WHT_REPLACE,\
 print(os.path.join(DIR_IMAGES,f'*_sci.fits*'))
 SCI_FILENAMES = list(glob.glob(os.path.join(DIR_IMAGES,f'*_sci.fits*')))
 BORROW_HEADER = fits.getheader(BORROW_HEADER_FILE)
-PIXEL_SCALE_STR = f'{1000*PIXEL_SCALE:d}'
+PIXEL_SCALE_STR = f'{round(1000*PIXEL_SCALE):d}'
 
 os.makedirs(f'{DIR_IMAGES}raw/', exist_ok=True)
 
