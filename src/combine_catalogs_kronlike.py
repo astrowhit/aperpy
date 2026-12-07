@@ -12,7 +12,7 @@ from astropy.coordinates import SkyCoord
 from astroquery.svo_fps import SvoFps
 import extinction
 import matplotlib.pyplot as plt
-from webb_tools import psf_cog, fit_apercurve, crossmatch
+from webb_tools import psf_cog, fit_apercurve, crossmatch, segment_overlap
 from astropy.convolution import convolve
 
 import warnings
@@ -47,6 +47,12 @@ try:
 except ImportError:
     KRON_BADKRON_RULE = 'subaper' # configs written before this option used the aperpy-2 rule
 assert KRON_BADKRON_RULE in ('subaper', 'circle'), f"KRON_BADKRON_RULE must be 'subaper' or 'circle', not {KRON_BADKRON_RULE!r}"
+try:
+    from config import KRON_OVERLAP_FRAC
+except ImportError:
+    KRON_OVERLAP_FRAC = None # off: configs written before this option
+assert KRON_OVERLAP_FRAC is None or (KRON_BADKRON_RULE == 'subaper' and KRON_MASKBLENDS), \
+    "KRON_OVERLAP_FRAC needs KRON_BADKRON_RULE = 'subaper' and KRON_MASKBLENDS = True"
 try:
     from config import PHOT_USEMASK_APER
 except ImportError:
@@ -262,8 +268,29 @@ if KRON_MASKBLENDS or (KRON_BADKRON_RULE == 'circle'):
         is_dominant[i] = np.all(isofluxes[i] > isofluxes[friends]) & too_large[i]
     kronrad_area = np.pi * (maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}'] * PIXEL_SCALE)**2
 
+    # KRON_OVERLAP_FRAC (Wren): also a blend candidate if more than this fraction of the circularised Kron aperture
+    # lies on other segments, touching or not. Its dominance is then tested against the touching friends AND every
+    # segment inside the aperture: sources without touching friends would otherwise count as dominant by default.
+    overlaps = np.zeros(len(maincat), dtype=bool)
+    if KRON_OVERLAP_FRAC is not None:
+        fn_seg = glob.glob(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_SEGMAP.fits')) + \
+                 glob.glob(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_SEGMAP.fits.gz'))
+        assert len(fn_seg) == 1, f'expected one segmap for {DET_NICKNAME}, found {fn_seg}'
+        overlap_frac, neighbours = segment_overlap(fits.getdata(fn_seg[0]), maincat['x'], maincat['y'],
+                                                   maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}'], # px
+                                                   maincat['ID'], min_frac=KRON_OVERLAP_FRAC)
+        maincat['kron_overlap_frac'] = overlap_frac
+        overlaps = np.nan_to_num(overlap_frac) > KRON_OVERLAP_FRAC
+        row_of_id = {sid: j for j, sid in enumerate(np.asarray(maincat['ID']))}
+        for i in np.flatnonzero(overlaps):
+            sid = maincat['ID'][i]
+            others = [row_of_id[o] for o in np.union1d(assoc[sid], neighbours[sid]) if o in row_of_id]
+            is_dominant[i] = np.all(isofluxes[i] > isofluxes[others]) & too_large[i]
+        print(f'{np.sum(overlaps)} objects have > {KRON_OVERLAP_FRAC:.0%} of their Kron aperture on other segments '
+              f'({np.sum(overlaps & ~has_friends & ~(maincat["flag"] > 0))} of them not otherwise blend candidates)')
+
     if KRON_BADKRON_RULE == 'subaper':
-        sel_badkron[(maincat['flag'] > 0) | has_friends] = True # blends probably have bad Kron except...
+        sel_badkron[(maincat['flag'] > 0) | has_friends | overlaps] = True # blends probably have bad Kron except...
         sel_badkron[sel_badkron & (kronrad_area < maincat[f'iso_area'])] = False # not dominant but has reasonable Kron
         sel_badkron[sel_badkron & is_dominant] = False # dominant, Kron is ~fine
     else: # 'circle', the v5.2 (UNCOVER) selection
@@ -1089,6 +1116,8 @@ for apersize in PHOT_APER:
         cols[f'{KRON_MATCH_BAND}_KRON_RADIUS_APER{str_aper}'] = 'kron_radius'   # this is the modified KR where KR = sci_aper/2 for small things.
         cols[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC_APER{str_aper}'] = 'kron_radius_circ' # ditto
         cols['iso_area'] = 'iso_area'
+        if 'kron_overlap_frac' in maincat.colnames:
+            cols['kron_overlap_frac'] = 'kron_overlap_frac'
         cols['a'] = 'a_image'
         cols['b'] = 'b_image'
         cols['theta'] = 'theta_J2000'

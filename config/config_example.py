@@ -138,6 +138,9 @@ KRON_SUBAPER_MAX = 2.0 # aperture to substitute for sources with unreliable Kron
 # 'subaper' = next larger aperture divided by the PSF curve of growth (aperpy-2); 'circle' = circular colour aperture with
 # its point-source correction, use_circle=1 (UNCOVER v5.2). 'subaper' if unset.
 KRON_BADKRON_RULE = 'subaper'
+# also treat a source as a blend if more than this fraction of its circularised Kron aperture lies on other segments,
+# touching or not ('subaper' only; dominance is then tested against those segments too). None = off.
+KRON_OVERLAP_FRAC = None
 
 DETECTION_NICKNAMES = []
 for nickname in DETECTION_GROUPS:

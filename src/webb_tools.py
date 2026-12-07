@@ -562,6 +562,38 @@ def find_friends(seg, grow=False):
         friends[id] = fr[fr!=id]
     return friends
 
+def segment_overlap(seg, x, y, r, ids, min_frac=None):
+    """Fraction of each circular aperture that falls on pixels of OTHER segments.
+
+    seg: segmentation map (2-d, 0 = sky); x, y: 0-indexed aperture centres (px); r: aperture radii (px);
+    ids: each source's own segment ID. Returns frac (NaN where x, y or r is not usable) and a dict
+    {id: IDs of the other segments inside its aperture}, filled only for sources with frac > min_frac.
+    The aperture area is clipped at the image edge, so frac is relative to the area inside the image.
+    """
+    seg = np.ascontiguousarray(seg, dtype=np.int32)
+    x, y, r = (np.asarray(v, dtype=float) for v in (x, y, r))
+    ids = np.asarray(ids, dtype=np.int32)
+    frac = np.full(len(x), np.nan)
+    good = np.isfinite(x) & np.isfinite(y) & np.isfinite(r) & (r > 0)
+    ones = np.ones(seg.shape, dtype=np.float32)
+    # positive seg_id: sep drops pixels of other segments and does not rescale the sum
+    kept = sep.sum_circle(ones, x[good], y[good], r[good], segmap=seg, seg_id=ids[good], subpix=0)[0]
+    full = sep.sum_circle(ones, x[good], y[good], r[good], subpix=0)[0]
+    del ones
+    frac[good] = np.where(full > 0, 1. - kept / np.where(full > 0, full, 1.), np.nan)
+
+    neighbours = {}
+    if min_frac is not None:
+        ny, nx = seg.shape
+        for i in np.flatnonzero(np.nan_to_num(frac) > min_frac):
+            x0, x1 = max(int(np.floor(x[i] - r[i])), 0), min(int(np.ceil(x[i] + r[i])) + 1, nx)
+            y0, y1 = max(int(np.floor(y[i] - r[i])), 0), min(int(np.ceil(y[i] + r[i])) + 1, ny)
+            yy, xx = np.mgrid[y0:y1, x0:x1]
+            stamp = seg[y0:y1, x0:x1][(xx - x[i])**2 + (yy - y[i])**2 <= r[i]**2] # pixel centres inside
+            others = np.unique(stamp)
+            neighbours[ids[i]] = others[(others != 0) & (others != ids[i])]
+    return frac, neighbours
+
 def get_date():
     from datetime import datetime
     now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
