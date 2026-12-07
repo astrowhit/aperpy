@@ -25,7 +25,8 @@ PHOT_APER = [0.2, 0.32, 0.48, 0.7, 1.0, 1.4] # diameter in arcsec
 PHOT_AUTOPARAMS = 2.5, 1.0 # Kron-scaling radius, mimumum kron factor
 PHOT_FLUXRADIUS = 0.5, 0.6 # FLUX_RADIUS at 50% and 60% of flux (always keep 0.5!)
 PHOT_KRONPARAM = 6.0 # SE hardcodes this as 6.0
-PHOT_USEMASK = True # masks out neighbors when measuring kron, auto fluxes, and flux radius (not circ apers)
+PHOT_USEMASK = True # masks out neighbors when measuring kron, auto fluxes, flux radius and circular apertures
+PHOT_USEMASK_APER = True # use the masked circular (colour) apertures too; False = unmasked, as UNCOVER <= v5.4.1 (PHOT_USEMASK if unset)
 FLAG_CLEANED = True # flag sources that would be cleaned by SEP
 USE_CLEANED = True # remove flag_clean=1 sources from use_phot
 
@@ -34,6 +35,7 @@ APPLY_MWDUST = 'MEDIAN'
 USE_FFT_CONV = True
 
 PHOT_EMPTYAPER_DIAMS = np.linspace(0.16, 1.4, 30)
+PHOT_EMPTYAPER_SEED = 1 # RNG seed for the empty-aperture positions (None: new positions each run)
 
 GROW_SEGMAP = True # grow segmap to more aggressively flag blends
 BLEND_SHRINK_FACTOR = 1.2 # factor by which the isophotal areas are shrunk for assigning apertures to blends
@@ -114,6 +116,10 @@ KRON_COMBINED_BANDS['LW'] = ('f277w', 'f356w', 'f444w')
 KRON_ZPT = 28.9 # I hope it's the same as all of your combined mosaics!
 KRON_MASKBLENDS = True # if True, mask large Kron radii for blended sources 
 KRON_SUBAPER_MAX = 2.0 # aperture to substitute for sources with unreliable Kron when color aper is 1.4"
+# total flux for sources with an unreliable Kron radius (flag_kron=1), e.g. blends:
+# 'subaper' = next larger aperture divided by the PSF curve of growth (aperpy-2); 'circle' = circular colour aperture with
+# its point-source correction, use_circle=1 (UNCOVER v5.2). 'subaper' if unset.
+KRON_BADKRON_RULE = 'subaper'
 
 
 DETECTION_NICKNAMES = []
@@ -207,6 +213,11 @@ MAG_PRIOR = False # use the eazy magnitude prior; off by default (False if unset
 PRIOR_FILE = 'F160W' # eazy prior template filter (F160W, K, R); read only if MAG_PRIOR
 PRIOR_FILTER = 'f160w' # filter to use with magnitude prior; read only if MAG_PRIOR
 TEMPLATE_SETS = ('fsps_full', 'sfhz')
+# EAZY backends to run: 'standard' (eazy-py as installed) and/or 'jit' (T. Harvey's numba fork of eazy-py).
+# Each backend writes its own outputs; 'jit' adds '_jit' after the template set in every file name.
+EAZY_BACKENDS = ['standard',] # ['standard', 'jit'] (['standard'] if unset)
+EAZY_JIT_PATH = None # directories put first on sys.path for 'jit' (fork checkout, numba site dir); None = fork installed
+EAZY_JIT_THREADS = None # numba threads for 'jit'; None = all cores (overrides a pipeline-wide NUMBA_NUM_THREADS=1)
 EAZY_APERS = ['SUPER', 0.32] #Catalogs to run eazy on
 SN_LIM_EAZY = 5 # S/N cutoff for comparing EAzY photo-z to spec-z
 SN_FILT_EAZY = 'kron' # filter to check for S/N cutoff

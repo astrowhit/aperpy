@@ -12,6 +12,10 @@ PATH_APERPY = '/path/to/software/aperpy/src'
 
 sys.path.insert(0, DIR_CONFIG)
 from config import DETECTION_NICKNAMES, KERNELS, PHOT_APER, TEMPLATE_SETS, ITERATE_ZP
+try:
+    from config import EAZY_BACKENDS
+except ImportError:
+    EAZY_BACKENDS = ['standard']
 
 resample = False
 subtract = False
@@ -57,5 +61,6 @@ if run_eazy:
         for kern in KERNELS:
             for APER in ['SUPER'] + PHOT_APER:
                 for template in TEMPLATE_SETS:
-                    run(f'python {PATH_APERPY}/eazy_photoz.py {DIR_CONFIG} {det_nickname} {kern} {APER} {template} {ITERATE_ZP}')
+                    for backend in EAZY_BACKENDS:
+                        run(f'python {PATH_APERPY}/eazy_photoz.py {DIR_CONFIG} {det_nickname} {kern} {APER} {template} {ITERATE_ZP} {backend}')
 

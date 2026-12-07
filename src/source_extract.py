@@ -20,6 +20,10 @@ from config import TARGET_ZP, PHOT_APER, PHOT_AUTOPARAMS, PHOT_FLUXRADIUS, DETEC
         USE_COMBINED_KRON_IMAGE, KRON_COMBINED_BANDS, KRON_ZPT, PHOT_EMPTYAPER_DIAMS, USE_EXPTIME, DETECTION_GROUPS,\
         OVERWRITE, ID_FLOOR, XCAT_FILENAMES_MAIN, XCAT_NAME_MAIN, XCAT_RAD_MAIN, FLAG_CLEANED, \
         KRON_SUBAPER_MAX, KRON_MASKBLENDS, GROW_SEGMAP
+try:
+    from config import PHOT_EMPTYAPER_SEED
+except ImportError:
+    PHOT_EMPTYAPER_SEED = 1
 
 # MAIN PARAMETERS
 DET_NICKNAME = sys.argv[2]
@@ -653,7 +657,7 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
 
         if use_kernel==KERNEL:
             stats = empty_apertures(noise_equal, photwht, segmap, N=int(1e4), pixscl=PIXEL_SCALE,
-                                    aper=empty_aper, plotname=plotname)
+                                    aper=empty_aper, plotname=plotname, seed=PHOT_EMPTYAPER_SEED)
             
             plotname = os.path.join(FULLDIR_CATALOGS, f'figures/aper_{PHOT_NICKNAME}_nmad.pdf')
             p, pcov, sigma1 = fit_apercurve(stats, plotname=plotname, stat_type=['fit_std'], pixelscale=PIXEL_SCALE)

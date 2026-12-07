@@ -194,7 +194,10 @@ def hist_points(x, bins=None, weights=None):
     return bin_centers, bin_widths, counts, count_unc
 
 # Empty Apertures
-def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=PIXEL_SCALE, plotname=None, zpt_factor=1.):
+def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=PIXEL_SCALE, plotname=None, zpt_factor=1.,
+                    seed=1):
+    """Empty-aperture noise statistics; aperture diameters in arcsec, pixscl in arcsec/px.
+    seed: RNG seed for the aperture positions (None draws new positions each run)."""
     from alive_progress import alive_bar
     import numpy as np
     import scipy.stats as stats
@@ -228,6 +231,7 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
     except:
         return {}
 
+    rng = np.random.default_rng(seed)
     kept = 0
     positions = np.zeros((N, 2))
     medwht = np.zeros(N)
@@ -236,7 +240,7 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
     print(f'{np.nansum(checkimg)/np.nansum(checkimg!=-1)*100:2.1f}% of image available for sky measurements...')
     with alive_bar(N) as bar:
         while kept < N:
-            px, py = np.random.uniform(0, 1, 2)
+            px, py = rng.uniform(0, 1, 2)
             x, y = int(px * size[0]), int(py * size[1])
             xlo, xhi, ylo, yhi = x-maxaper,x+maxaper, y-maxaper,y+maxaper
             if (xlo < 0) | (xhi > size[0]) | (ylo < 0) | (yhi > size[1]):

@@ -42,6 +42,16 @@ from config import FILTERS, DIR_SFD, APPLY_MWDUST, DIR_CATALOGS, DIR_OUTPUT, DIR
     COVERAGE2_USE, COV2_FILTS, COV2_NBAND, COV2_NAME, COV2_USE_PHOT, \
     NBANDS_USE, NBANDS_FILTS, NBANDS_NAME, NBANDS2_USE, NBANDS2_FILTS, NBANDS2_NAME, \
     FLUX_RATIO_USE, FLUX_RATIO_FILTS, FLUX_RATIO_APERSIZE, FILTERS_TO_SKIP, OVERWRITE
+try:
+    from config import KRON_BADKRON_RULE
+except ImportError:
+    KRON_BADKRON_RULE = 'subaper' # configs written before this option used the aperpy-2 rule
+assert KRON_BADKRON_RULE in ('subaper', 'circle'), f"KRON_BADKRON_RULE must be 'subaper' or 'circle', not {KRON_BADKRON_RULE!r}"
+try:
+    from config import PHOT_USEMASK_APER
+except ImportError:
+    PHOT_USEMASK_APER = PHOT_USEMASK
+PHOT_USEMASK_APER = PHOT_USEMASK and PHOT_USEMASK_APER # masked apertures are measured only when PHOT_USEMASK
 
 
 DET_NICKNAME =  sys.argv[2] #'LW_f277w-f356w-f444w'
@@ -199,6 +209,8 @@ else:
 mask = ''
 if PHOT_USEMASK:
     mask = '_masked'
+# colour (circular) apertures: masked like Kron unless PHOT_USEMASK_APER = False (UNCOVER <= v5.4.1 masked Kron only)
+mask_aper = '_masked' if PHOT_USEMASK_APER else ''
 
 KRON_APERS = PHOT_APER
 if (KRON_SUBAPER_MAX is not None) & (KRON_MASKBLENDS):
@@ -230,7 +242,7 @@ maincat['iso_area'] = maincat['tnpix'] * PIXEL_SCALE**2
 maincat['iso_area'].unit = u.arcsec**2
 
 
-if KRON_MASKBLENDS:
+if KRON_MASKBLENDS or (KRON_BADKRON_RULE == 'circle'):
     # Check if object is really bright in its group, if so then sel_badkron = False
     isofluxes = maincat[f'{KRON_MATCH_BAND}_FLUX_ISO']
     is_dominant = np.ones(len(isofluxes), dtype=bool) # assume dominance. Things without friends should not be flagged as blends.
@@ -239,15 +251,19 @@ if KRON_MASKBLENDS:
     assoc = pickle.load(open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_friends.pickle'), 'rb'))
     for i, id in enumerate(maincat['ID']):
         if len(assoc[id]) == 0: continue # it has no friends :(
-        has_friends[i] == True
+        has_friends[i] = True
         friends = np.isin(maincat['ID'], assoc[id])
         is_dominant[i] = np.all(isofluxes[i] > isofluxes[friends])
     kronrad_area = np.pi * (maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC{mask}'] * PIXEL_SCALE)**2
 
-    sel_badkron[(maincat['flag'] > 0) | has_friends] = True # blends probably have bad Kron except...
-    sel_badkron[sel_badkron & (kronrad_area < maincat[f'iso_area'])] = False # not dominant but has reasonable Kron
-    sel_badkron[sel_badkron & is_dominant] = False # dominant, Kron is ~fine
-    # sel_badkron[sel_badkron & (is_dominant & (kronrad_area < 1.5*maincat[f'iso_area']))] = False
+    if KRON_BADKRON_RULE == 'subaper':
+        sel_badkron[(maincat['flag'] > 0) | has_friends] = True # blends probably have bad Kron except...
+        sel_badkron[sel_badkron & (kronrad_area < maincat[f'iso_area'])] = False # not dominant but has reasonable Kron
+        sel_badkron[sel_badkron & is_dominant] = False # dominant, Kron is ~fine
+    else: # 'circle', the v5.2 (UNCOVER) selection
+        sel_badkron[(maincat['flag'] > 0)] = True
+        sel_badkron[sel_badkron & (kronrad_area < maincat[f'iso_area'])] = False
+        sel_badkron[sel_badkron & (is_dominant & (kronrad_area < 1.5*maincat[f'iso_area']))] = False
 
 print(f'Found {np.sum(sel_badkron)} objects with unreliable kron radii (e.g. blends)')
 
@@ -267,7 +283,7 @@ for i_a, apersize in enumerate(PHOT_APER):
     kronrad = maincat[f'{KRON_MATCH_BAND}_KRON_RADIUS{mask}'].copy()
 
     # f_ref_aper = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{str_aper}'].copy()
-    f_ref_aper = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{str_aper}{mask}'].copy()
+    f_ref_aper = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{str_aper}{mask_aper}'].copy()
 
     sel_badkron |= (np.isnan(f_ref_aper)) #| (f_ref_aper <= 0)
     # f_ref_auto[~np.isfinite(maincat[f'{KRON_MATCH_BAND}_RELWHT'])] = np.nan 
@@ -287,9 +303,12 @@ for i_a, apersize in enumerate(PHOT_APER):
 
     sel_badkron |= ~np.isfinite(tot_corr)
 
-    # if kron rad is bad (e.g. blended), use next largest color aperture as sub
+    # 'circle' (v5.2): a bad Kron radius sends the source to the circular aperture (use_circle below)
+    # 'subaper': if kron rad is bad (e.g. blended), use next largest color aperture as sub
     # if Aper is largest phot aper, use special substitute aper
-    if (apersize == PHOT_APER[-1]) & (KRON_SUBAPER_MAX is None):
+    if KRON_BADKRON_RULE == 'circle':
+        pass
+    elif (apersize == PHOT_APER[-1]) & (KRON_SUBAPER_MAX is None):
         kronrad_circ[sel_badkron] = apersize / PIXEL_SCALE / 2.
         tot_corr[sel_badkron] = min_corr
         f_ref_auto[sel_badkron] = f_ref_aper[sel_badkron]
@@ -298,18 +317,21 @@ for i_a, apersize in enumerate(PHOT_APER):
         kron_sub = KRON_APERS[i_a+1]
         kron_sub_str = str(kron_sub).replace('.', '_')
         kronrad_circ[sel_badkron] = kron_sub / PIXEL_SCALE / 2.
-        auto_sub = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{kron_sub_str}{mask}'].copy()
+        auto_sub = maincat[f'{KRON_MATCH_BAND}_FLUX_APER{kron_sub_str}{mask_aper}'].copy()
         f_ref_auto[sel_badkron] = auto_sub[sel_badkron]
         psffrac_ref_sub = psf_cog(conv_psfmodel, MATCH_BAND.upper(), nearrad = kronrad_circ * PIXEL_SCALE, pixel_scale = PIXEL_SCALE, dir_config = PATH_CONFIG)
         f_ref_total[sel_badkron] = (f_ref_auto / psffrac_ref_sub)[sel_badkron]
         tot_corr[sel_badkron] = (f_ref_total / f_ref_aper)[sel_badkron]
 
 
-    use_circle = (kronrad_circ < (apersize / PIXEL_SCALE / 2.)) | (f_ref_auto <= f_ref_aper) #| sel_badkron # too small, badkron not included anymore
+    use_circle = (kronrad_circ < (apersize / PIXEL_SCALE / 2.)) | (f_ref_auto <= f_ref_aper) # too small
+    if KRON_BADKRON_RULE == 'circle':
+        use_circle |= sel_badkron # not reliable
     use_circle |= tot_corr < min_corr # tot_cor still small
     use_circle |= ~np.isfinite(tot_corr) # tot_cor still bad
 
-    sel_badkron[use_circle] = False # don't want overlap between flag_kron and use_circle
+    if KRON_BADKRON_RULE == 'subaper':
+        sel_badkron[use_circle] = False # don't want overlap between flag_kron and use_circle
     kronrad_circ[use_circle] = apersize / PIXEL_SCALE / 2.
     # print(apersize, np.sum(use_circle), np.min(kronrad_circ), apersize / PIXEL_SCALE / 2.)
     f_ref_auto[use_circle] = f_ref_aper[use_circle]
@@ -317,6 +339,9 @@ for i_a, apersize in enumerate(PHOT_APER):
 
     
     tot_corr[use_circle] = min_corr
+    # keep the reference-band diagnostics consistent with tot_corr (as in v5.2)
+    f_ref_total[use_circle] = (f_ref_aper * min_corr)[use_circle]
+    psffrac_ref_auto[use_circle] = 1. / min_corr
 
     # kronrad[use_circle] = np.nan #
     # kronrad_circ[use_circle] = np.nan #
@@ -369,7 +394,7 @@ for i_a, apersize in enumerate(PHOT_APER):
     maincat.add_column(Column(sig_ref_total, newcoln))
 
     for filter in USE_FILTERS:            
-        f_aper = maincat[f'{filter}_FLUX_APER{str_aper}{mask}']
+        f_aper = maincat[f'{filter}_FLUX_APER{str_aper}{mask_aper}']
         f_total = flux_total(f_aper, tot_corr)  # f_aper * tot_corr
         wht = maincat[f'{filter}_SRC_MEDWHT']
         # medwht = maincat[f'{filter}_MED_WHT']
@@ -481,8 +506,8 @@ SEL_STAR = np.zeros(len(maincat),dtype=bool)
 if FLUX_RATIO_USE:
     str_aperrat = f'{str(FLUX_RATIO_APERSIZE[0]).replace(".", "_")}-{str(FLUX_RATIO_APERSIZE[1]).replace(".", "_")}'
     for filtR in FLUX_RATIO_FILTS:
-        flux_rats = maincat_unmatched[f'{filtR}_FLUX_APER{str(FLUX_RATIO_APERSIZE[0]).replace(".", "_")}{mask}']  \
-                        / maincat_unmatched[f'{filtR}_FLUX_APER{str(FLUX_RATIO_APERSIZE[1]).replace(".", "_")}{mask}']
+        flux_rats = maincat_unmatched[f'{filtR}_FLUX_APER{str(FLUX_RATIO_APERSIZE[0]).replace(".", "_")}{mask_aper}']  \
+                        / maincat_unmatched[f'{filtR}_FLUX_APER{str(FLUX_RATIO_APERSIZE[1]).replace(".", "_")}{mask_aper}']
         
         newcoln = f'{filtR}_FLUX_RATIO_APER{str_aperrat}'
         maincat.add_column(Column(flux_rats, newcoln))
@@ -490,9 +515,9 @@ if FLUX_RATIO_USE:
 # Select in F160W
 if PS_HST_USE:
     str_aper = str(PS_HST_APERSIZE).replace('.', '_')
-    mag_hst = TARGET_ZP - 2.5*np.log10(maincat[f'{PS_HST_FILT}_FLUX_APER{str_aper}{mask}'])
-    size_hst = maincat_unmatched[f'{PS_HST_FILT}_FLUX_APER{str(PS_HST_FLUXRATIO[0]).replace(".", "_")}{mask}']  \
-                    / maincat_unmatched[f'{PS_HST_FILT}_FLUX_APER{str(PS_HST_FLUXRATIO[1]).replace(".", "_")}{mask}']
+    mag_hst = TARGET_ZP - 2.5*np.log10(maincat[f'{PS_HST_FILT}_FLUX_APER{str_aper}{mask_aper}'])
+    size_hst = maincat_unmatched[f'{PS_HST_FILT}_FLUX_APER{str(PS_HST_FLUXRATIO[0]).replace(".", "_")}{mask_aper}']  \
+                    / maincat_unmatched[f'{PS_HST_FILT}_FLUX_APER{str(PS_HST_FLUXRATIO[1]).replace(".", "_")}{mask_aper}']
 
     SEL_HST = (size_hst > PS_HST_FLUXRATIO_RANGE[0]) & (size_hst < PS_HST_FLUXRATIO_RANGE[1]) & (mag_hst < PS_HST_MAGLIMIT)
     print(f'Flagged {np.sum(SEL_HST)} objects as point-like (stars) from {PS_HST_FILT}')
@@ -504,9 +529,9 @@ if PS_HST_USE:
 # Select from Webb band
 if PS_WEBB_USE:
     str_aper = str(PS_WEBB_APERSIZE).replace('.', '_')
-    mag = TARGET_ZP - 2.5*np.log10(maincat[f'{PS_WEBB_FILT}_FLUX_APER{str_aper}{mask}'])
-    size = maincat_unmatched[f'{PS_WEBB_FILT}_FLUX_APER{str(PS_WEBB_FLUXRATIO[0]).replace(".", "_")}{mask}']  \
-                    / maincat_unmatched[f'{PS_WEBB_FILT}_FLUX_APER{str(PS_WEBB_FLUXRATIO[1]).replace(".", "_")}{mask}']
+    mag = TARGET_ZP - 2.5*np.log10(maincat[f'{PS_WEBB_FILT}_FLUX_APER{str_aper}{mask_aper}'])
+    size = maincat_unmatched[f'{PS_WEBB_FILT}_FLUX_APER{str(PS_WEBB_FLUXRATIO[0]).replace(".", "_")}{mask_aper}']  \
+                    / maincat_unmatched[f'{PS_WEBB_FILT}_FLUX_APER{str(PS_WEBB_FLUXRATIO[1]).replace(".", "_")}{mask_aper}']
     SEL_WEBB = (size > PS_WEBB_FLUXRATIO_RANGE[0]) & (size < PS_WEBB_FLUXRATIO_RANGE[1]) & (mag < PS_WEBB_MAGLIMIT)
     print(f'Flagged {np.sum(SEL_WEBB)} objects as point-like (stars) from {PS_WEBB_FILT}')
     maincat.add_column(Column(SEL_WEBB.astype(int), name='star_webb_flag'))
@@ -578,7 +603,7 @@ if GAIA_USE:
 if BADWHT_USE:
     weightmap = fits.getdata(FN_BADWHT) # this is lazy, but OK.
     str_aper = str(SATURATEDSTAR_APERSIZE).replace('.', '_')
-    mag_sat = TARGET_ZP - 2.5*np.log10(maincat[f'{SATURATEDSTAR_FILT}_FLUX_APER{str_aper}{mask}'])
+    mag_sat = TARGET_ZP - 2.5*np.log10(maincat[f'{SATURATEDSTAR_FILT}_FLUX_APER{str_aper}{mask_aper}'])
     SEL_BADWHT = (weightmap[maincat['y'].astype(int).value, maincat['x'].astype(int).value] == 1)
     sw_wht = maincat[f'{SATURATEDSTAR_FILT}_SRC_MEDWHT'].copy()
     sw_wht[np.isnan(sw_wht)] = 0
@@ -629,9 +654,9 @@ if BP_USE:
     str_aper = str(BP_APERSIZE).replace('.', '_')
     BP_FILT_SEL = BP_FILT[DET_NICKNAME.split('_')[0]]
     # BP_FILT_SEL = 'f410m'
-    mag_bp = TARGET_ZP - 2.5*np.log10(maincat[f'{BP_FILT_SEL}_FLUX_APER{str_aper}{mask}'])
-    size_bp = maincat_unmatched[f'{BP_FILT_SEL}_FLUX_APER{str(BP_FLUXRATIO[0]).replace(".", "_")}{mask}']  \
-                    / maincat_unmatched[f'{BP_FILT_SEL}_FLUX_APER{str(BP_FLUXRATIO[1]).replace(".", "_")}{mask}']
+    mag_bp = TARGET_ZP - 2.5*np.log10(maincat[f'{BP_FILT_SEL}_FLUX_APER{str_aper}{mask_aper}'])
+    size_bp = maincat_unmatched[f'{BP_FILT_SEL}_FLUX_APER{str(BP_FLUXRATIO[0]).replace(".", "_")}{mask_aper}']  \
+                    / maincat_unmatched[f'{BP_FILT_SEL}_FLUX_APER{str(BP_FLUXRATIO[1]).replace(".", "_")}{mask_aper}']
     SEL_LWBADPIXEL = (size_bp > BP_FLUXRATIO_RANGE[0]) & (size_bp < BP_FLUXRATIO_RANGE[1])
     SEL_LWBADPIXEL &= (mag_bp < BP_MAGLIMIT)
     print(f'Flagged {np.sum(SEL_LWBADPIXEL)} objects as bad pixels via flux ratios')
@@ -904,7 +929,7 @@ for apersize in PHOT_APER:
             NBANDS_NAME_str = f'_{NBANDS_NAME}'.lower()
         for filt in NBANDS_FILTS_USE:
             try:
-                NBANDS += np.isfinite(maincat[f'{filt.lower()}_FLUX_APER{str_aper}{mask}']).astype(int)
+                NBANDS += np.isfinite(maincat[f'{filt.lower()}_FLUX_APER{str_aper}{mask_aper}']).astype(int)
             except KeyError:
                 continue
         maincat.add_column(Column(NBANDS.astype(int), name=f'n_bands{NBANDS_NAME_str}{str_aper}'))
@@ -919,7 +944,7 @@ for apersize in PHOT_APER:
             NBANDS2_NAME_str = f'_{NBANDS2_NAME}'.lower()
         for filt in NBANDS2_FILTS:
             try:
-                NBANDS2 += np.isfinite(maincat[f'{filt.lower()}_FLUX_APER{str_aper}{mask}']).astype(int)
+                NBANDS2 += np.isfinite(maincat[f'{filt.lower()}_FLUX_APER{str_aper}{mask_aper}']).astype(int)
             except KeyError:
                 continue
         maincat.add_column(Column(NBANDS2.astype(int), name=f'n_bands{NBANDS2_NAME_str}{str_aper}'))
