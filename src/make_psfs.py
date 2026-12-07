@@ -159,7 +159,7 @@ for pfilt in use_filters:
         continue
 
     psfname = os.path.join(DIR_PSFS, f'{pfilt}_psf.fits')
-    outname = psfname.replace('psf','kernel').replace(DIR_PSFS, DIR_KERNELS)
+    outname = os.path.join(DIR_KERNELS, f'{pfilt}_kernel.fits') # not psfname.replace: 'psf' may be in the directory path
     if not OVERWRITE and os.path.exists(outname):
         print(f'{pfilt} kernel already exists, will not overwrite.\n'
               'Check OVERWRITE param in config if this is not the desired effect.')

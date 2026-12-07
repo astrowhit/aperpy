@@ -210,8 +210,9 @@ else:
         nsources_matched = np.sum(new_labels>0)
         nsources_unmatched = len(new_labels) - nsources_matched
 
-        new_ids = np.arange(np.max(new_labels)+1,np.max(new_labels)+1+nsources_unmatched,1)
-        new_labels[new_labels<0] = new_ids
+        id_start = max(np.max(new_labels), 0) + 1 # with no match the max is -99: new IDs would include 0 (sky)
+        new_labels[new_labels<0] = np.arange(id_start, id_start + nsources_unmatched)
+        assert np.all(new_labels > 0) and len(np.unique(new_labels)) == len(new_labels), 'crossmatched IDs not positive and unique'
 
     else:
         print(f'\n Adding ID floor of {ID_FLOOR}...')

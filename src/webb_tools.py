@@ -1486,7 +1486,7 @@ def build_star_mask(sciname, whtname, gaia_table, wcs_table, outname='', cutout_
     for key in wcstab.colnames:
         wcstab.rename_column(key, key.upper())
     wcstab['EPOCH'] = np.empty(len(wcstab), dtype=object)
-    wcstab['FILE'] = np.strings.slice(wcstab['FILE'], -12)
+    wcstab['FILE'] = [str(f)[:-12] for f in wcstab['FILE']] # as np.strings.slice(FILE, -12), which needs numpy >= 2.3
     epochdict = dict()
     
     for rr, row in enumerate(wcstab):

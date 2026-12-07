@@ -314,7 +314,7 @@ for i_a, apersize in enumerate(PHOT_APER):
     # if Aper is largest phot aper, use special substitute aper
     if KRON_BADKRON_RULE == 'circle':
         pass
-    elif (apersize == PHOT_APER[-1]) & (KRON_SUBAPER_MAX is None):
+    elif i_a + 1 >= len(KRON_APERS): # no larger aperture to substitute (KRON_SUBAPER_MAX None or KRON_MASKBLENDS False)
         kronrad_circ[sel_badkron] = apersize / PIXEL_SCALE / 2.
         tot_corr[sel_badkron] = min_corr
         f_ref_auto[sel_badkron] = f_ref_aper[sel_badkron]
@@ -797,6 +797,13 @@ if REGMASK_USE:
         DIR_MASKS = os.path.join(DIR_OUTPUT, 'star_masks/')
         os.makedirs(DIR_MASKS, exist_ok=True)
 
+        def find_one_fits(pattern):
+            # exact band token in the pattern ('f606w' must not match 'f606wu'); skip backups such as '.fits.gz.og'
+            hits = [h for h in glob.glob(pattern) if h.endswith(('.fits', '.fits.gz'))]
+            if len(hits) != 1:
+                sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
+            return hits[0]
+
         from regions import CircleSkyRegion, Regions
         tab_gaia = tab_gaia[tab_gaia['phot_g_mean_mag']<19]
         detcoords = SkyCoord(tab_gaia['ra'], tab_gaia['dec'])
@@ -825,10 +832,8 @@ if REGMASK_USE:
                 else:
                     DIR_PHOTSCI = DIR_OUTPUT
 
-                PHOTSCI_NAME = os.path.join(DIR_PHOTSCI, f'*{pfilt}*_sci{SKYEXT}.fits*')
-                PHOTWHT_NAME = os.path.join(DIR_PHOTWHT, f'*{pfilt}*_wht.fits*')
-                PATH_PHOTSCI = glob.glob(PHOTSCI_NAME)[0]
-                PATH_PHOTWHT = glob.glob(PHOTWHT_NAME)[0]
+                PATH_PHOTSCI = find_one_fits(os.path.join(DIR_PHOTSCI, f'*_{pfilt}_*sci{SKYEXT}.fits*'))
+                PATH_PHOTWHT = find_one_fits(os.path.join(DIR_PHOTWHT, f'*_{pfilt}_*wht.fits*'))
 
                 try:
                     wcs_table = glob.glob(os.path.join(DIR_IMAGES, f'*{pfilt}*wcs.csv'))[0]
@@ -852,8 +857,10 @@ if REGMASK_USE:
                 # ecol = f'{pfilt}_FLUXERR_APER{str_aper}_TOTAL'
                 for fcol, ecol in zip([f'{pfilt}_FLUX_APER{str_aper}_TOTAL', f'{pfilt}_FLUX_APER{str_aper}_COLOR'],
                                       [f'{pfilt}_FLUXERR_APER{str_aper}_TOTAL', f'{pfilt}_FLUXERR_APER{str_aper}_COLOR']):
-                    maincat[fcol] = MaskedColumn(maincat[fcol], mask=SEL_CONTAM, fill_value=np.nan)                                                                                
-                    maincat[ecol] = MaskedColumn(maincat[ecol], mask=SEL_CONTAM, fill_value=np.nan)
+                    # NaN in the data as well as the mask: later steps test np.isfinite on the data, not the mask
+                    for col in (fcol, ecol):
+                        data = np.where(SEL_CONTAM, np.nan, np.ma.getdata(maincat[col]))
+                        maincat[col] = MaskedColumn(data, mask=SEL_CONTAM | np.ma.getmaskarray(maincat[col]), fill_value=np.nan)
 
     else:
         from regions import Regions
@@ -946,11 +953,12 @@ for apersize in PHOT_APER:
     if NBANDS2_USE:
         NBANDS2 = np.zeros(len(maincat), dtype=int)
         if NBANDS2_FILTS == None:
-            NBANDS2_FILTS = FILTERS
-            NBANDS2_NAME = ''
+            NBANDS2_FILTS_USE = FILTERS
+            NBANDS2_NAME_str = ''
         else:
+            NBANDS2_FILTS_USE = NBANDS2_FILTS
             NBANDS2_NAME_str = f'_{NBANDS2_NAME}'.lower()
-        for filt in NBANDS2_FILTS:
+        for filt in NBANDS2_FILTS_USE:
             try:
                 NBANDS2 += np.isfinite(maincat[f'{filt.lower()}_FLUX_APER{str_aper}{mask_aper}']).astype(int)
             except KeyError:

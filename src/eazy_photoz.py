@@ -277,10 +277,11 @@ if OVERWRITE or not os.path.exists(zout_name):
     else:
         comp_sel &= (ez.cat[f'faper_{SN_FILT_EAZY.upper()}']/ez.cat[f'eaper_{SN_FILT_EAZY.upper()}']) > SN_LIM_EAZY
 
-    ez.zphot_zspec(include_errors=False, zmax=np.nanmax(ez.cat['z_spec'])+1e-16, 
-                   selection=comp_sel, title=PROJECT.upper())
-    fig = plt.gcf()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}.photoz-specz.pdf'))
+    if 'z_spec' in ez.cat.colnames: # no z_spec column when ZSPEC is None
+        ez.zphot_zspec(include_errors=False, zmax=np.nanmax(ez.cat['z_spec'])+1e-16,
+                       selection=comp_sel, title=PROJECT.upper())
+        fig = plt.gcf()
+        fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}.photoz-specz.pdf'))
 
 
 else:
@@ -289,6 +290,8 @@ else:
 
     pcat = Table.read(catalog_path).filled(-99)
     # pcat = Table(Table.read(catalog_path), masked=False)
+    if 'z_spec' not in pcat.colnames: # no z_spec column when ZSPEC is None: nothing to plot
+        sys.exit()
     ezcat = Table.read(zout_name).filled(-99)
     zbest = ezcat['z_phot']
     ZSPEC = ezcat['z_spec']
