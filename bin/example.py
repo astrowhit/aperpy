@@ -23,7 +23,6 @@ make_psf = False
 convolve = False
 make_detection = False
 make_catalogs = False
-run_abckron = False   # ABC-Kron tot_cor_abc column on the SUPER catalogs (src/abckron_totcor.py)
 run_eazy = False
 
 # Re-sample SW to 40mas
@@ -55,20 +54,6 @@ for det_nickname in DETECTION_NICKNAMES:
             run(f'python {PATH_APERPY}/source_extract.py {DIR_CONFIG} {det_nickname} {kern}')
             run(f'python {PATH_APERPY}/combine_catalogs_kronlike.py {DIR_CONFIG} {det_nickname} {kern}')
             run(f'python {PATH_APERPY}/make_supercatalog.py {DIR_CONFIG} {det_nickname} {kern}')
-
-if run_abckron:
-    # ABC-Kron tot_cor_abc on the SUPER catalogs (https://github.com/ivolabbe/abckron). Without a model the field is
-    # calibrated first (about 25 min on 8 cores for a 7500 x 7500 px image; cached in <catalog dir>/abckron/).
-    # apply: 'none' (only add tot_cor_abc), 'rescale' (correct the totals) or 'aper' (from aperture fluxes)
-    # Only noise-equal detections: ABC-Kron needs S/N = optavg / opterr (not chi-mean).
-    ABCKRON = dict(model=None, apply='none')
-    from config import DETECTION_GROUPS
-    for det_nickname in DETECTION_NICKNAMES:
-        if DETECTION_GROUPS[det_nickname.split('_')[0]]['method'] != 'noise-equal':
-            continue
-        for kern in KERNELS:
-            opts = f"--apply {ABCKRON['apply']}" + (f" --abckron-model {ABCKRON['model']}" if ABCKRON['model'] else '')
-            run(f'python {PATH_APERPY}/abckron_totcor.py {DIR_CONFIG} {det_nickname} {kern} {opts}')
 
 if run_eazy:
     # Run eazy-photoz 

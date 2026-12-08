@@ -162,3 +162,9 @@ if len(regs) != 0:
     # regs = np.array(regs)
     bigreg = Regions(regs)
     bigreg.write(os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_STARS_OBJECTS.reg"), overwrite=True, format='ds9')
+
+# Optional ABC-Kron total-flux correction of the SUPER catalog (config USE_ABCKRON; the code is in abckron_totcor.py)
+import config
+if getattr(config, 'USE_ABCKRON', False):
+    import abckron_totcor
+    abckron_totcor.run_from_config(PATH_CONFIG, DET_NICKNAME, KERNEL)

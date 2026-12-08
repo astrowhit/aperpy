@@ -6,7 +6,12 @@ takes the config directory, the detection nickname and the kernel. It reads the 
 (src/abckron_inputs.py: detection and KRON images, segmentation map, PSFs, weights, SUPER catalog), writes the three
 inputs aperpy does not make and an ABC-Kron config into <catalog dir>/abckron/, calibrates the field when no model is
 given (about 25 min on 8 cores for a 7500 x 7500 px image; the model is cached and reused), measures the totals,
-matches them to the catalog on `id` and adds three columns after tot_cor:
+matches them to the catalog on `id` and adds three columns after tot_cor.
+
+The ABC-Kron total T_abc is independent of aperpy's recipe for the total: it does not use use_circle, flag_kron, the
+substitute apertures (KRON_SUBAPER_MAX) or the Kron / EE floor, and it measures its own Kron radii and reference
+aperture. The only catalog quantity it uses is the denominator faper_KRON, so that the correction fits the catalog's
+color-aperture fluxes:
 
     tot_cor_abc       T_abc / faper_KRON: the ABC-Kron total divided by faper_KRON, the circular use_aper flux on the
                       KRON image (aperpy's PSF-matched detection stack; not the Kron-ellipse flux fauto_KRON). This
@@ -41,6 +46,12 @@ Checks, always logged; with --apply rescale or aper a failed check stops the ste
 
 Rows without a value keep their fluxes. ABC-Kron's diagnostic report (HTML and figures) is written next to the output
 catalog unless --no-report is given.
+
+Two ways to use it:
+
+    1. On an existing catalog: run this script (below) with --apply none (only the columns), rescale or aper.
+    2. In the pipeline: set USE_ABCKRON = True in the config (with ABCKRON_APPLY and ABCKRON_MODEL);
+       make_supercatalog.py then calls run_from_config() after writing the SUPER catalog. Nothing else changes.
 
 Usage:
     python abckron_totcor.py DIR_CONFIG DET_NICKNAME KERNEL [--abckron-model MODEL.json] [--apply {none,rescale,aper}]
@@ -314,7 +325,23 @@ def on_valid_pixels(catalog: Table, valid_path: Path) -> np.ndarray | None:
     return out
 
 
-def main() -> None:
+def run_from_config(dir_config: str | Path, det_nickname: str, kernel: str) -> None:
+    """Pipeline hook, called by make_supercatalog.py when the config sets USE_ABCKRON = True.
+
+    Reads ABCKRON_APPLY ('none', 'rescale' or 'aper'; default 'none') and ABCKRON_MODEL (a calibrated model, or None
+    to calibrate the field) from the config and runs the step on the SUPER catalog just written.
+    """
+    import config
+
+    if not logging.getLogger().handlers:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    argv = [str(dir_config), det_nickname, kernel, "--apply", getattr(config, "ABCKRON_APPLY", "none")]
+    if getattr(config, "ABCKRON_MODEL", None):
+        argv += ["--abckron-model", str(config.ABCKRON_MODEL)]
+    main(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dir_config", type=Path, help="aperpy config directory (holds config.py)")
     ap.add_argument("det_nickname", help="detection nickname, e.g. LW_f277w-f356w-f444w")
@@ -336,7 +363,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=8, help="injection processes for the calibration")
     ap.add_argument("--out", type=Path, default=None, help="output catalog (default: CATALOG with _ABCKRON)")
     ap.add_argument("--no-report", action="store_true", help="skip the ABC-Kron diagnostic report")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     import sys
 
     import abckron
