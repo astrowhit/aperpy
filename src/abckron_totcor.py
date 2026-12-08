@@ -18,11 +18,13 @@ matches them to the catalog on `id` and adds three columns after tot_cor:
                       8 = use_aper is not an ABC-Kron aperture (no aperture-flux check; the value is still valid)
 
 As a check of the aperture photometry, the median and 16-84% range of faper_KRON / ABC-Kron's aperture flux at
-use_aper are logged. The catalog fluxes are unchanged unless --apply is given:
+use_aper are logged. The catalog fluxes are unchanged unless --apply is given; tot_cor_abc is the same number for
+both kinds of catalog:
 
-    --apply rescale   existing totals: f_X, e_X <- f_X, e_X / tot_cor * tot_cor_abc  (release catalogs)
-    --apply aper      aperture fluxes: f_X, e_X <- f_X, e_X (aperture) * tot_cor_abc, with the aperture columns
-                      named by --aper-template and --aper-err-template (e.g. "faper_{band}", "eaper_{band}")
+    --apply aper      catalogs with aperture fluxes at use_aper (faper_X, eaper_X): f_X, e_X <- faper_X, eaper_X
+                      * tot_cor_abc, with the columns named by --aper-template and --aper-err-template
+    --apply rescale   catalogs whose f_X, e_X are totals with the old correction, f_X = faper_X * tot_cor (the SUPER
+                      catalogs): f_X, e_X <- f_X, e_X / tot_cor * tot_cor_abc
 
 Rows without a value keep their fluxes. ABC-Kron's diagnostic report (HTML and figures) is written next to the output
 catalog unless --no-report is given.
@@ -147,9 +149,9 @@ def apply_rescale(catalog: Table, tot_cor_abc: np.ndarray) -> int:
     ok = np.isfinite(scale) & (scale > 0)
     for b in flux_bands(catalog):
         for c in (f"f_{b}", f"e_{b}"):
-            v = np.array(catalog[c], dtype=float)
-            v[ok] *= scale[ok]
-            catalog[c] = v.astype(catalog[c].dtype)
+            col = catalog[c]                  # changed in place: unit, description and mask are kept
+            use = ok & ~np.ma.getmaskarray(col)
+            col[use] = np.asarray(col, float)[use] * scale[use]
     return int(ok.sum())
 
 
@@ -165,9 +167,9 @@ def apply_aper(catalog: Table, tot_cor_abc: np.ndarray, aper_template: str, aper
         if fa not in catalog.colnames or ea not in catalog.colnames:
             raise KeyError(f"--apply aper: no aperture columns {fa} and {ea} for band {b}")
         for c, src in ((f"f_{b}", fa), (f"e_{b}", ea)):
-            v = np.array(catalog[c], dtype=float)
-            v[ok] = np.asarray(catalog[src], float)[ok] * tot_cor_abc[ok]
-            catalog[c] = v.astype(catalog[c].dtype)
+            col = catalog[c]                  # changed in place: unit, description and mask are kept
+            use = ok & ~np.ma.getmaskarray(catalog[src])
+            col[use] = np.asarray(catalog[src], float)[use] * tot_cor_abc[use]
     return int(ok.sum())
 
 

@@ -107,3 +107,21 @@ def test_add_columns_places_them_after_tot_cor():
     bt.add_columns(cat, np.ones(4), np.zeros(4), np.zeros(4, dtype=np.int16))
     i = cat.colnames.index("tot_cor")
     assert cat.colnames[i + 1:i + 4] == ["tot_cor_abc", "tot_cor_abc_err", "flag_abc"]
+
+
+def test_apply_keeps_units_and_masks():
+    for mode in ("rescale", "aper"):
+        cat = make_catalog()
+        for c in ("f_f444w", "e_f444w", "faper_f444w", "eaper_f444w"):
+            cat[c].unit = u.Unit("10 nJy")
+        cat = Table(cat, masked=True)
+        cat["f_f444w"].mask[0] = True
+        cat["faper_f444w"].mask[0] = True
+        tc, *_ = bt.abckron_totcor(cat, make_totals(), APCOLS, DIAM, NJY)
+        if mode == "rescale":
+            bt.apply_rescale(cat, tc)
+        else:
+            bt.apply_aper(cat, tc, "faper_{band}", "eaper_{band}")
+        assert cat["f_f444w"].unit == u.Unit("10 nJy") and cat["e_f444w"].unit == u.Unit("10 nJy")
+        assert bool(cat["f_f444w"].mask[0]) and not cat["f_f444w"].mask[1:].any()
+        np.testing.assert_allclose(cat["f_f444w"][1:], [20.0, 15.0, 25.0])
