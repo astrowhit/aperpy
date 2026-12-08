@@ -9,11 +9,11 @@ run with a noise-equal detection and USE_COMBINED_KRON_IMAGE = True writes five 
 
 (.gz appended when IS_COMPRESSED). The other three are written here into the ABC-Kron work directory:
 
-    valid                    pixels where every band of the detection and Kron images has a positive weight,
+    valid                    pixels where every band of the detection and KRON images has a positive weight,
                              eroded by a 101 x 101 px minimum filter (as for the MINERVA calibration)
     psf_native               mean of the detection bands' PSFs (intermediate/PSF/<band>_psf.fits), weighted by
                              each band's median positive weight, unit sum
-    psf_matched              the PSF of the match band (<MATCH_BAND>_psf.fits), unit sum: the PSF all Kron bands
+    psf_matched              the PSF of the match band (<MATCH_BAND>_psf.fits), unit sum: the PSF all KRON-image bands
                              were matched to, and the one aperpy's tot_cor uses for its encircled energy
 
 The config starts from ABC-Kron's template for a new field and takes the field-specific keys from the aperpy config
@@ -63,7 +63,7 @@ class AperpyProducts:
     psf_match: Path
     detect_bands: tuple[str, ...]
     psfs: dict[str, Path]           # native PSF per detection band
-    weights: dict[str, Path]        # native weight map per detection and Kron band
+    weights: dict[str, Path]        # native weight map per detection and KRON-image band
 
 
 def aperpy_products(conf: Any, det_nickname: str, kernel: str, catalog: Path | None = None) -> AperpyProducts:
@@ -76,7 +76,7 @@ def aperpy_products(conf: Any, det_nickname: str, kernel: str, catalog: Path | N
         catalog: the catalog to correct; default the run's SUPER catalog.
 
     Raises:
-        NotImplementedError: the detection is not noise-equal, or the run has no combined Kron image.
+        NotImplementedError: the detection is not noise-equal, or the run has no combined KRON image.
         FileNotFoundError: products are missing (the message names each file and the aperpy step that writes it).
     """
     det = det_nickname.split("_")[0]
@@ -85,7 +85,7 @@ def aperpy_products(conf: Any, det_nickname: str, kernel: str, catalog: Path | N
         raise NotImplementedError(f"detection {det}: method {group['method']!r}; ABC-Kron needs a noise-equal "
                                   "(inverse-variance) detection image, so that S/N = optavg / opterr")
     if not conf.USE_COMBINED_KRON_IMAGE:
-        raise NotImplementedError("USE_COMBINED_KRON_IMAGE = False: ABC-Kron needs the combined PSF-matched Kron image")
+        raise NotImplementedError("USE_COMBINED_KRON_IMAGE = False: ABC-Kron needs the combined PSF-matched KRON image")
     gz = ".gz" if conf.IS_COMPRESSED else ""
     det_dir = Path(conf.DIR_CATALOGS) / f"{det_nickname}_{group['method']}"
     cat_dir = det_dir / kernel
@@ -94,7 +94,7 @@ def aperpy_products(conf: Any, det_nickname: str, kernel: str, catalog: Path | N
     weights = {}
     for b in bands:
         if b not in conf.DETECTION_IMAGES:
-            raise NotImplementedError(f"band {b} of the Kron image is not a detection band (no DETECTION_IMAGES entry)")
+            raise NotImplementedError(f"band {b} of the KRON image is not a detection band (no DETECTION_IMAGES entry)")
         # the weight-file rule of build_detection.py
         weights[b] = Path(conf.DETECTION_IMAGES[b].replace(conf.WHT_REPLACE[0], conf.WHT_REPLACE[1])
                           .replace(conf.DIRWHT_REPLACE[0], conf.DIRWHT_REPLACE[1]))
@@ -162,7 +162,7 @@ def write_psf(psfs: list[Path], weights: list[float], out: Path) -> None:
 
 
 def depth_5sigma_ab(kron_err: Path, valid: Path, radius_pix: float, floor: float, zeropoint_ab: float) -> float:
-    """5-sigma point-source total depth (AB) of the Kron image at the median error of the valid pixels.
+    """5-sigma point-source total depth (AB) of the KRON image at the median error of the valid pixels.
 
     sigma of the smallest aperture = median pixel error x sqrt(pi r^2) (pixel errors in quadrature; this ignores the
     pixel correlation of the PSF-matched image, which raises sigma by about 10% on MINERVA), times the point-source
@@ -229,7 +229,7 @@ def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, w
     cfg = config_from_dict(data, base_dir=work_dir)
     path = work_dir / "abckron.toml"
     path.write_text(f"# ABC-Kron config written by aperpy src/abckron_inputs.py for {det_nickname}, kernel {kernel}.\n"
-                    f"# 5-sigma point-source depth {depth:.2f} AB (median Kron-image error, D{apers[0]:g} floor).\n"
+                    f"# 5-sigma point-source depth {depth:.2f} AB (median KRON-image error, D{apers[0]:g} floor).\n"
                     + dump_toml(cfg))
     log.info("wrote %s (depth %.2f AB, R injections to %.1f mag, block_pix %d, floors %s)", path, depth,
              depth + DEPTH_MARGIN_MAG, data["inject"]["block_pix"], np.round(floors, 4))

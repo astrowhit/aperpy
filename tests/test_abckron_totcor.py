@@ -125,3 +125,53 @@ def test_apply_keeps_units_and_masks():
         assert cat["f_f444w"].unit == u.Unit("10 nJy") and cat["e_f444w"].unit == u.Unit("10 nJy")
         assert bool(cat["f_f444w"].mask[0]) and not cat["f_f444w"].mask[1:].any()
         np.testing.assert_allclose(cat["f_f444w"][1:], [20.0, 15.0, 25.0])
+
+
+def test_aper_mode_refuses_kron_image_and_kron_ellipse_fluxes():
+    cat = make_catalog()
+    cat["f_KRON"], cat["e_KRON"] = cat["f_f444w"], cat["e_f444w"]
+    cat["eaper_KRON"] = cat["eaper_f444w"]
+    with pytest.raises(ValueError, match="KRON-image or a Kron-ellipse"):
+        bt.apply_aper(cat, np.ones(len(cat)), "faper_{band}", "eaper_{band}")
+    cat = make_catalog()
+    with pytest.raises(ValueError, match="KRON-image or a Kron-ellipse"):
+        bt.apply_aper(cat, np.ones(len(cat)), "fauto_{band}", "eauto_{band}")
+
+
+def test_check_kind_tells_totals_from_aperture_fluxes():
+    rng = np.random.default_rng(1)
+    n = 2000
+    fk = 10 ** rng.uniform(1, 3, n)
+    tot_cor = 10 ** rng.uniform(0.05, 0.6, n)
+    color = 10 ** rng.normal(-0.03, 0.08, n)
+    totals, aper = fk * tot_cor * color, fk * color
+    sel = np.ones(n, bool)
+    assert bt.check_kind(totals, fk, tot_cor, sel, "rescale", "f_x").ok
+    assert not bt.check_kind(totals, fk, tot_cor, sel, "aper", "f_x").ok
+    assert bt.check_kind(aper, fk, tot_cor, sel, "aper", "faper_x").ok
+    assert not bt.check_kind(aper, fk, tot_cor, sel, "rescale", "faper_x").ok
+    assert bt.check_kind(aper, fk, tot_cor, sel, "none", "faper_x").ok
+
+
+def test_checks_of_matching_units_and_point_sources():
+    sel = np.ones(100, bool)
+    assert bt.check_aperture_flux(np.full(100, 0.98), sel).ok
+    assert not bt.check_aperture_flux(np.full(100, 0.1), sel).ok           # a factor-10 unit error
+    tc = np.full(100, 2.0)
+    tc[:10] = np.nan                                                       # 90% matched
+    assert not bt.check_match(tc, sel, sel).ok and bt.check_match(tc[10:], sel[10:], sel[10:]).ok
+    assert bt.check_points(np.full(100, 2.26), np.full(100, 2.265), sel, sel).ok
+    assert not bt.check_points(np.full(100, 3.0), np.full(100, 2.265), sel, sel).ok
+
+
+def test_check_integrity_detects_lost_units():
+    cat = make_catalog()
+    cat["f_f444w"].unit = cat["e_f444w"].unit = u.Unit("10 nJy")
+    tc, *_ = bt.abckron_totcor(cat, make_totals(), APCOLS, DIAM, NJY)
+    tc[3] = np.nan
+    before = {c: (cat[c].unit, np.asarray(cat[c], float).copy(), np.ma.getmaskarray(cat[c]).copy())
+              for c in ("f_f444w", "e_f444w")}
+    bt.apply_rescale(cat, tc)
+    assert bt.check_integrity(before, cat, tc).ok
+    cat["f_f444w"].unit = None
+    assert not bt.check_integrity(before, cat, tc).ok
