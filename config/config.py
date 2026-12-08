@@ -125,11 +125,6 @@ KRON_BADKRON_RULE = 'subaper'
 # touching or not ('subaper' only; dominance is then tested against those segments too). None = off.
 KRON_OVERLAP_FRAC = None
 
-### ABC-KRON TOTAL-FLUX CORRECTION (optional; src/abckron_totcor.py, https://github.com/ivolabbe/abckron)
-USE_ABCKRON = False      # after make_supercatalog.py, write <SUPER catalog>_ABCKRON.fits with tot_cor_abc
-ABCKRON_APPLY = 'none'   # 'none': only add tot_cor_abc; 'rescale': f_X, e_X <- f_X, e_X / tot_cor * tot_cor_abc
-ABCKRON_MODEL = None     # calibrated ABC-Kron model (JSON); None: calibrate the field first (cached)
-
 
 DETECTION_NICKNAMES = []
 for nickname in DETECTION_GROUPS:
