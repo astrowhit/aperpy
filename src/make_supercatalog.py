@@ -60,6 +60,9 @@ for col in RELEASE.colnames:
 
 RELEASE.meta['APER_DIAM'] = 'ADAPTIVE'
 RELEASE.meta['SHRINK_FACTOR'] = str(BLEND_SHRINK_FACTOR)
+import config as _config
+from catalog_meta import run_meta
+RELEASE.meta.update(run_meta(_config, DET_NICKNAME, KERNEL))
 
 RELEASE.write(os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_SUPER_CATALOG.fits"), 
               overwrite=True, serialize_method='data_mask')

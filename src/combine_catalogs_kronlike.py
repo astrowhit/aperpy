@@ -1045,6 +1045,9 @@ maincat.meta['WEBBSTARFILT'] = PS_WEBB_FILT
 maincat.meta['HSTSTARFILT'] = PS_HST_FILT
 if FN_EXTRABAD is not None:
     maincat.meta['EXTRABAD'] = EXTRABAD_LABEL
+import config as _config
+from catalog_meta import run_meta
+maincat.meta.update(run_meta(_config, DET_NICKNAME, KERNEL))
 
 for i, colname in enumerate(maincat.colnames):
     if 'FLAG' in colname:
