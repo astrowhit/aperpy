@@ -175,3 +175,18 @@ def test_check_integrity_detects_lost_units():
     assert bt.check_integrity(before, cat, tc).ok
     cat["f_f444w"].unit = None
     assert not bt.check_integrity(before, cat, tc).ok
+
+
+def test_run_from_config_reads_the_config_options(monkeypatch):
+    import types
+
+    seen = {}
+    monkeypatch.setattr(bt, "main", lambda argv: seen.setdefault("argv", argv))
+    monkeypatch.setitem(sys.modules, "config", types.SimpleNamespace(ABCKRON_APPLY="rescale", ABCKRON_MODEL="m.json"))
+    bt.run_from_config("cfgdir", "LW_f277w-f356w-f444w", "f444w")
+    assert seen["argv"] == ["cfgdir", "LW_f277w-f356w-f444w", "f444w", "--apply", "rescale",
+                            "--abckron-model", "m.json"]
+    seen.clear()
+    monkeypatch.setitem(sys.modules, "config", types.SimpleNamespace())          # defaults: --apply none, calibrate
+    bt.run_from_config("cfgdir", "LW_f277w-f356w-f444w", "f444w")
+    assert seen["argv"] == ["cfgdir", "LW_f277w-f356w-f444w", "f444w", "--apply", "none"]
