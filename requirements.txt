@@ -30,7 +30,7 @@ h5py==3.13.0
 dust_attenuation @ git+https://github.com/karllark/dust_attenuation.git@02a1067a555562adb5ec74766d0569f6eb9de87d
 
 # ABC-Kron total-flux correction (src/abckron_totcor.py, optional pipeline step)
-abckron @ git+https://github.com/ivolabbe/abckron@v0.4.1
+abckron @ git+https://github.com/ivolabbe/abckron@v0.4.3
 
 # Optional (imported lazily; only needed for specific functions in src/webb_tools.py)
 # webbpsf   # get_webbpsf(): model JWST PSFs (now renamed 'stpsf')
