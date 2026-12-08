@@ -174,58 +174,18 @@ def depth_5sigma_ab(kron_err: Path, valid: Path, radius_pix: float, floor: float
     return float(zeropoint_ab - 2.5 * np.log10(5 * sigma * floor))
 
 
-def set_apertures(data: dict[str, Any], apers: list[float]) -> dict[str, Any]:
-    """Give ABC-Kron the run's apertures (PHOT_APER) and re-point the template keys tied to apertures.
-
-    The template's method keys name apertures by position (max_aper_idx: D048, halo_cap_idx: D070,
-    [inject.G] snr_aperture_idx: D020) or by radius (kron_floor_pix: the D020 radius). Each keeps its diameter;
-    one whose aperture the run lacks (D020 for UNCOVER, whose smallest aperture is D032) moves to the smallest
-    aperture. The lookup feature conc divides the first by the third aperture, whatever they are.
-
-    Returns:
-        The changed keys, {key: (template value, new value)}.
-
-    Raises:
-        ValueError: PHOT_APER is not a subset of the template's apertures, or lacks the D048 or D070 cap.
-    """
-    tmpl = [float(a) for a in data["photometry"]["aperture_diameters_arcsec"]]
-    d = np.asarray(apers, float)
-    if len(d) < 3 or np.any(np.diff(d) <= 0) or not all(np.isclose(tmpl, a, rtol=0, atol=1e-6).any() for a in d):
-        raise ValueError(f"PHOT_APER {apers}: ABC-Kron needs at least three increasing apertures out of its set {tmpl}")
-
-    def index_of(diameter: float) -> int | None:
-        j = np.flatnonzero(np.isclose(d, diameter, rtol=0, atol=1e-6))
-        return int(j[0]) if j.size else None
-
-    m, g, changed = data["method"], data["inject"]["G"], {}
-    for key in ("max_aper_idx", "halo_cap_idx"):
-        j = index_of(tmpl[m[key]])
-        if j is None:
-            raise ValueError(f"PHOT_APER {apers}: no {tmpl[m[key]]} arcsec aperture for [method] {key}")
-        if j != m[key]:
-            changed[key] = (m[key], j)
-        m[key] = j
-    j = index_of(tmpl[g["snr_aperture_idx"]])
-    j = 0 if j is None else j
-    if j != g["snr_aperture_idx"]:
-        changed["snr_aperture_idx"] = (g["snr_aperture_idx"], j)
-    g["snr_aperture_idx"] = j
-    radii = d / 2 / float(data["field"]["pixel_scale_arcsec"])   # pix
-    floor = float(m["kron_floor_pix"])                               # pix; 0 = no floor
-    if floor > 0 and not np.isclose(radii, floor, rtol=0, atol=1e-6).any():
-        above = radii[radii >= floor]
-        m["kron_floor_pix"] = float(above[0] if above.size else radii[-1])
-        changed["kron_floor_pix"] = (floor, m["kron_floor_pix"])
-    data["photometry"]["aperture_diameters_arcsec"] = [float(a) for a in d]
-    return changed
-
-
 def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, work_dir: Path,
                  workers: int = 8) -> Path:
     """Write <work_dir>/abckron.toml from ABC-Kron's new-field template and the aperpy settings.
 
+    ABC-Kron measures and calibrates with its template's own apertures (D020-D140), whatever PHOT_APER is: its
+    totals use only faper_KRON from the catalog. The point-source floors 1/EE come from the catalog's use_circle
+    rows; an aperture that aperpy does not use (D020 for UNCOVER) gets NaN, and ABC-Kron takes its EE from the
+    matched PSF's growth curve, normalized to the other floors.
+
     Raises:
-        ValueError: pixel scale, apertures or zero points that the template's method keys do not support.
+        ValueError: pixel scale or zero points that the template's method keys do not support, or fewer than two
+            ABC-Kron apertures with a point-source floor in the catalog.
     """
     from abckron.config import config_from_dict, dump_toml
     from abckron.measure import read_catalog
@@ -236,11 +196,7 @@ def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, w
     if not np.isclose(conf.PIXEL_SCALE, data["field"]["pixel_scale_arcsec"]):
         raise ValueError(f"PIXEL_SCALE {conf.PIXEL_SCALE}: ABC-Kron's pixel keys are set for "
                          f"{data['field']['pixel_scale_arcsec']} arcsec (abckron docs/config.md, 'Other pixel scales')")
-    apers = [float(a) for a in conf.PHOT_APER]
-    changed = set_apertures(data, apers)
-    if changed:
-        log.info("apertures %s arcsec; template keys re-pointed (template -> run): %s", apers,
-                 ", ".join(f"{k} {a} -> {b}" for k, (a, b) in changed.items()))
+    apers = [float(a) for a in data["photometry"]["aperture_diameters_arcsec"]]     # ABC-Kron's own, from D020
     det = det_nickname.split("_")[0]
     zps = {b: conf.PHOT_ZP[b] for b in p.weights}
     if any(not np.isclose(z, conf.KRON_ZPT) for z in zps.values()):
@@ -250,12 +206,20 @@ def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, w
     if dp.get("kerneltype", "gauss") != "gauss":
         raise ValueError(f"DETECTION_PARAMS kerneltype {dp['kerneltype']!r}: ABC-Kron filters with a Gaussian")
     cat_cols = read_catalog(p.catalog, ["use_aper", "use_circle", "tot_cor"])
-    floors = release_floors(cat_cols, tuple(apers))
+    floors = release_floors(cat_cols, tuple(apers), allow_missing=True)      # NaN: no use_circle row at that aperture
+    have = np.flatnonzero(np.isfinite(floors))
+    if have.size < 2:
+        raise ValueError(f"point-source floors for ABC-Kron's apertures {apers} arcsec: only {have.size} found in "
+                         f"{p.catalog.name} (use_circle rows); the growth-curve normalization needs two")
+    if have.size < len(apers):
+        log.info("no catalog floor for D%s: its EE comes from the matched PSF's growth curve",
+                 ", D".join(f"{apers[j] * 100:03.0f}" for j in np.flatnonzero(~np.isfinite(floors))))
+    i0 = int(have[0])                                     # smallest aperture with a floor: the depth estimate
     catalog = Table.read(p.catalog)
     unit = u.Quantity(1.0, catalog["faper_KRON"].unit).to_value(u.nJy) if catalog["faper_KRON"].unit else \
         10 ** (-0.4 * (conf.TARGET_ZP - NJY_ZEROPOINT_AB))
-    depth = depth_5sigma_ab(p.kron_err, work_dir / "inputs" / WRITTEN["valid"], apers[0] / 2 / conf.PIXEL_SCALE,
-                            float(floors[0]), float(conf.KRON_ZPT))
+    depth = depth_5sigma_ab(p.kron_err, work_dir / "inputs" / WRITTEN["valid"], apers[i0] / 2 / conf.PIXEL_SCALE,
+                            float(floors[i0]), float(conf.KRON_ZPT))
     side = min(fits.getheader(p.kron)["NAXIS1"], fits.getheader(p.kron)["NAXIS2"])
 
     data["field"].update(name=f"{conf.PROJECT}-{conf.VERSION}-{det}-K{kernel}".lower(),
@@ -276,7 +240,7 @@ def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, w
     cfg = config_from_dict(data, base_dir=work_dir)
     path = work_dir / "abckron.toml"
     path.write_text(f"# ABC-Kron config written by aperpy src/abckron_inputs.py for {det_nickname}, kernel {kernel}.\n"
-                    f"# 5-sigma point-source depth {depth:.2f} AB (median KRON-image error, D{apers[0]:g} floor).\n"
+                    f"# 5-sigma point-source depth {depth:.2f} AB (median KRON-image error, D{apers[i0]:g} floor).\n"
                     + dump_toml(cfg))
     log.info("wrote %s (depth %.2f AB, R injections to %.1f mag, block_pix %d, floors %s)", path, depth,
              depth + DEPTH_MARGIN_MAG, data["inject"]["block_pix"], np.round(floors, 4))

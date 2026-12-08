@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import sys
+import tomllib
+from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -129,33 +131,40 @@ def test_config_takes_aperpy_settings(tmp_path):
     assert cfg.image_path("valid").is_file() and cfg.image_path("psf_matched").is_file()
 
 
-def test_config_refuses_other_apertures(tmp_path):
-    conf = make_run(tmp_path)
-    conf.PHOT_APER = [0.3, 0.5, 0.7, 1.0, 1.4, 2.0]
-    with pytest.raises(ValueError, match="PHOT_APER"):
-        ai.prepare(conf, DET, KERN, tmp_path / "abckron")
+def keep_catalog_apertures(conf: SimpleNamespace, apers: list[float]) -> None:
+    """Rewrite the mock SUPER catalog with use_circle rows at `apers` only (aperpy's PHOT_APER = apers)."""
+    path = next(Path(conf.DIR_CATALOGS).glob("*/*/*_SUPER_CATALOG.fits"))
+    cat = Table.read(path)
+    keep = np.isin(np.round(np.asarray(cat["use_aper"], float), 6), np.round(apers, 6))      # arcsec
+    cat[keep].write(path, overwrite=True)
+    conf.PHOT_APER = list(apers)
 
 
-def test_config_takes_uncover_apertures(tmp_path):
-    """UNCOVER (PHOT_APER from D032): the D048 and D070 caps keep their diameters, D020 keys move to D032."""
+def test_config_keeps_abckron_apertures_for_uncover(tmp_path):
+    """UNCOVER (PHOT_APER from D032): ABC-Kron keeps its D020-D140 apertures and method keys; the D020 floor is
+    NaN (its EE comes from the PSF growth curve), and the depth is estimated at D032."""
     from abckron.config import load_config
+    from abckron.pipeline import TEMPLATE
 
     conf = make_run(tmp_path)
-    conf.PHOT_APER = APER[1:]
+    keep_catalog_apertures(conf, APER[1:])
     cfg = load_config(ai.prepare(conf, DET, KERN, tmp_path / "abckron"))
-    assert list(cfg.photometry.aperture_diameters_arcsec) == APER[1:]
-    np.testing.assert_allclose(cfg.photometry.ee_floors, FLOORS[1:])
-    assert cfg.method.max_aper_idx == 1 and cfg.method.halo_cap_idx == 2        # D048, D070
-    assert cfg.method.kron_floor_pix == pytest.approx(4.0)                       # D032 radius (pix)
-    assert cfg.inject.G.snr_aperture_idx == 0                                    # D032
+    tmpl = tomllib.loads((resources.files("abckron") / "templates" / TEMPLATE).read_text())
+    assert list(cfg.photometry.aperture_diameters_arcsec) == APER
+    assert np.isnan(cfg.photometry.ee_floors[0])
+    np.testing.assert_allclose(cfg.photometry.ee_floors[1:], FLOORS[1:])
+    assert cfg.method.max_aper_idx == tmpl["method"]["max_aper_idx"]
+    assert cfg.method.halo_cap_idx == tmpl["method"]["halo_cap_idx"]
+    assert cfg.method.kron_floor_pix == tmpl["method"]["kron_floor_pix"]
+    assert cfg.inject.G.snr_aperture_idx == tmpl["inject"]["G"]["snr_aperture_idx"]
     depth = 31.4 - 2.5 * np.log10(5 * 0.1 * np.sqrt(np.pi * 4.0 ** 2) * FLOORS[1])
     assert cfg.inject.R.mag[1] == pytest.approx(round(depth + 2.2, 1))
 
 
-def test_config_needs_the_capped_apertures(tmp_path):
+def test_config_needs_two_floors(tmp_path):
     conf = make_run(tmp_path)
-    conf.PHOT_APER = [0.32, 0.7, 1.0, 1.4]                                       # no D048 for max_aper_idx
-    with pytest.raises(ValueError, match="0.48 arcsec aperture for \\[method\\] max_aper_idx"):
+    keep_catalog_apertures(conf, [1.4])                                          # one floor only
+    with pytest.raises(ValueError, match="only 1 found"):
         ai.prepare(conf, DET, KERN, tmp_path / "abckron")
 
 
