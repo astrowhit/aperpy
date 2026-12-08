@@ -1,0 +1,114 @@
+"""Header cards that record a run's settings in its catalogs: detection, background, photometry, totals, code.
+
+`run_meta(conf, det_nickname, kernel)` returns {KEYWORD: (value, comment)}; assign the items to `Table.meta` before
+writing. Keywords have at most 8 characters and values are FITS scalars (lists are joined with commas), so the
+cards are plain FITS. A setting the config does not define is recorded with aperpy's default, where it has one.
+"""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+APERPY_DIR = Path(__file__).resolve().parents[1]
+DETECTION_KEYS = ('thresh', 'minarea', 'kerneltype', 'kernelfwhm', 'kernelsize', 'deblend_nthresh', 'deblend_cont',
+                  'clean', 'clean_param')
+
+
+def _value(v: Any) -> Any:
+    """A FITS header value: None -> 'none', sequences -> comma-joined string, numpy scalars -> Python."""
+    if v is None:
+        return 'none'
+    if isinstance(v, dict):
+        return ','.join(f'{k}={_value(x)}' for k, x in v.items())
+    if isinstance(v, (list, tuple)):
+        return ','.join(str(_value(x)) for x in v)
+    if hasattr(v, 'item'):
+        return v.item()
+    return v
+
+
+def _fit_comment(key: str, value: Any, comment: str) -> str:
+    """The comment, shortened to fit on the card (astropy would truncate it with a warning)."""
+    from astropy.io import fits
+    if isinstance(value, str) and len(value) > 60:   # long strings continue on CONTINUE cards
+        return comment
+    room = 80 - len(fits.Card(key, value).image.rstrip()) - 3
+    return comment if len(comment) <= room else comment[:max(room, 0)]
+
+
+def aperpy_commit(repo: Path = APERPY_DIR) -> str:
+    """Short commit of the aperpy checkout, with '+dirty' for uncommitted tracked changes; 'unknown' without git."""
+    def git(*args: str) -> str:
+        return subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True).stdout.strip()
+    head = git('rev-parse', '--short', 'HEAD')
+    if not head:
+        return 'unknown'
+    return head + ('+dirty' if git('status', '--porcelain', '--untracked-files=no') else '')
+
+
+def run_meta(conf: Any, det_nickname: str, kernel: str) -> dict[str, tuple[Any, str]]:
+    """Settings of the run (config module `conf`) for one detection and PSF-matching kernel, as FITS cards."""
+    get = lambda name, default=None: getattr(conf, name, default)  # noqa: E731
+    det = det_nickname.split('_')[0]
+    group = get('DETECTION_GROUPS', {}).get(det, {})
+    dp = dict(get('DETECTION_PARAMS', {}))
+    autop = tuple(get('PHOT_AUTOPARAMS', (2.5, 1.0)))
+    usemask = get('PHOT_USEMASK', True)
+    kron_bands = get('KRON_COMBINED_BANDS', {}).get(det) if get('USE_COMBINED_KRON_IMAGE', False) else None
+    cards = {
+        # detection (SEP, source_extract.py)
+        'DETGROUP': (det, 'detection group'),
+        'DETBANDS': (_value(group.get('filters')), 'detection image bands'),
+        'DETMETH': (_value(group.get('method')), 'detection image combination'),
+        'DETTHRSH': (_value(dp.get('thresh')), 'SEP thresh (detection-image units)'),
+        'DETMINAR': (_value(dp.get('minarea')), 'SEP minarea (pix)'),
+        'DETKTYPE': (_value(dp.get('kerneltype', 'gauss')), 'SEP filter kernel'),
+        'DETKFWHM': (_value(dp.get('kernelfwhm')), 'filter FWHM (pix; tophat: radius)'),
+        'DETKSIZE': (_value(dp.get('kernelsize')), 'filter kernel size (pix)'),
+        'DBNTHRSH': (_value(dp.get('deblend_nthresh')), 'SEP deblend_nthresh'),
+        'DBCONT': (_value(dp.get('deblend_cont')), 'SEP deblend_cont'),
+        'DETCLEAN': (_value(dp.get('clean')), 'SEP clean'),
+        'DETCLPAR': (_value(dp.get('clean_param')), 'SEP clean_param'),
+        'DETOTHER': (_value({k: v for k, v in dp.items() if k not in DETECTION_KEYS} or None),
+                     'other DETECTION_PARAMS'),
+        'FLAGCLN': (_value(get('FLAG_CLEANED')), 'flag_clean from a second pass, clean=True'),
+        'USECLN': (_value(get('USE_CLEANED')), 'flag_clean sources out of use_phot'),
+        # background
+        'BACKTYPE': (_value(get('BACKTYPE')), 'background subtraction type'),
+        'BACKPARS': (_value(get('BACKPARAMS')), 'SEP bkg (pix)'),
+        # photometry
+        'PIXSCALE': (_value(get('PIXEL_SCALE')), 'pixel scale (arcsec)'),
+        'KERNEL': (kernel, 'PSF-matching band of the catalog'),
+        'MATCHBND': (_value(get('MATCH_BAND')), 'band the PSFs are matched to'),
+        'CONVMISS': (_value(get('CONV_MISSING_FRAC')), 'max |kernel| fraction on missing pixels'),
+        'PHOTAPER': (_value(get('PHOT_APER')), 'colour aperture diameters (arcsec)'),
+        'SCIAPER': (_value(get('SCI_APER')), 'science aperture diameter (arcsec)'),
+        'PHOTMASK': (_value(usemask), 'Kron, auto, radii exclude neighbour segs'),
+        'MASKAPER': (_value(get('PHOT_USEMASK_APER', usemask)), 'colour apertures exclude neighbour segs'),
+        'KRONPAR': (_value(get('PHOT_KRONPARAM', 6.0)), 'r_Kron moment integrated to this x a'),
+        'KRONFACT': (_value(autop[0]), 'Kron factor k (aperture k x r_Kron)'),
+        'KRONMIN': (_value(autop[1]), 'minimum of k x r_Kron (units of a)'),
+        'FLUXRAD': (_value(get('PHOT_FLUXRADIUS')), 'FLUX_RADIUS fractions'),
+        'KRONIMG': (_value(kron_bands), 'bands of the combined KRON image'),
+        'KRONZPT': (_value(get('KRON_ZPT')), 'KRON image AB zero point'),
+        'EASEED': (_value(get('PHOT_EMPTYAPER_SEED')), 'empty-aperture RNG seed'),
+        # totals and blends
+        'GROWSEG': (_value(get('GROW_SEGMAP')), 'segmap grown before the friends check'),
+        'BLENDSHR': (_value(get('BLEND_SHRINK_FACTOR')), 'isophotal-area shrink factor for blends'),
+        'KRONMBL': (_value(get('KRON_MASKBLENDS')), 'blend-aware bad-Kron flagging'),
+        'KRONRULE': (_value(get('KRON_BADKRON_RULE')), 'bad-Kron total rule'),
+        'KSUBMAX': (_value(get('KRON_SUBAPER_MAX')), 'largest substitute aperture (arcsec)'),
+        'KOVLFRAC': (_value(get('KRON_OVERLAP_FRAC')), 'blend if Kron-aper fraction on other segs'),
+        'ABCSTEP': (_value(get('USE_ABCKRON', False)), 'ABC-Kron total correction step run'),
+        # code
+        'APERPY': (aperpy_commit(), 'astrowhit/aperpy commit'),
+    }
+    try:
+        import sep
+        cards['SEPVER'] = (str(sep.__version__), 'SEP version')
+    except ImportError:
+        pass
+    if get('USE_ABCKRON', False):
+        cards['ABCAPPLY'] = (_value(get('ABCKRON_APPLY')), 'how tot_cor_abc is applied')
+    return {k: (v, _fit_comment(k, v, c)) for k, (v, c) in cards.items()}
