@@ -29,6 +29,10 @@ eazy==0.8.5
 h5py==3.13.0
 dust_attenuation @ git+https://github.com/karllark/dust_attenuation.git@02a1067a555562adb5ec74766d0569f6eb9de87d
 
+# ABC-Kron total-flux correction (src/abckron_totcor.py, optional pipeline step)
+# Release v0.6.1 of ivolabbe/abckron (method v4.1; includes the SEP overflow guard and the resume fix).
+abckron @ git+https://github.com/ivolabbe/abckron@6e4572b45ef7df0989177a66898734e505b11bb0
+
 # Optional (imported lazily; only needed for specific functions in src/webb_tools.py)
 # webbpsf   # get_webbpsf(): model JWST PSFs (now renamed 'stpsf')
 # pyia      # Gaia proper-motion handling; falls back to astropy if missing
