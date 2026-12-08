@@ -116,11 +116,6 @@ KRON_ZPT = 28.9 # I hope it's the same as all of your combined mosaics!
 KRON_MASKBLENDS = True # if True, mask large Kron radii for blended sources 
 KRON_SUBAPER_MAX = 2.0 # aperture to substitute for sources with unreliable Kron when color aper is 1.4"
 
-### ABC-KRON TOTAL-FLUX CORRECTION (optional; src/abckron_totcor.py, https://github.com/ivolabbe/abckron)
-USE_ABCKRON = False      # after make_supercatalog.py, write <SUPER catalog>_ABCKRON.fits with tot_cor_abc
-ABCKRON_APPLY = 'none'   # 'none': only add tot_cor_abc; 'rescale': f_X, e_X <- f_X, e_X / tot_cor * tot_cor_abc
-ABCKRON_MODEL = None     # calibrated ABC-Kron model (JSON); None: calibrate the field first (cached)
-
 
 DETECTION_NICKNAMES = []
 for nickname in DETECTION_GROUPS:

@@ -5,8 +5,9 @@ local-linear regression adjustment on sources injected into the same images. Lik
 takes the config directory, the detection nickname and the kernel. It reads the run's own products
 (src/abckron_inputs.py: detection and KRON images, segmentation map, PSFs, weights, SUPER catalog), writes the three
 inputs aperpy does not make and an ABC-Kron config into <catalog dir>/abckron/, calibrates the field when no model is
-given (about 25 min on 8 cores for a 7500 x 7500 px image; the model is cached and reused), measures the totals,
-matches them to the catalog on `id` and adds three columns after tot_cor.
+given (12,000 + 96,000 injections: 13.5 min with 8 workers for a 7500 x 7500 px image, of which 12 min are the
+injections, whose number does not depend on the image size; the model is cached and reused, and later runs take
+about 30 s), measures the totals, matches them to the catalog on `id` and adds three columns after tot_cor.
 
 The ABC-Kron total T_abc is independent of aperpy's recipe for the total: it does not use use_circle, flag_kron, the
 substitute apertures (KRON_SUBAPER_MAX) or the Kron / EE floor, and it measures its own Kron radii and reference
