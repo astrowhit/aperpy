@@ -5,10 +5,10 @@ Project Lead
 ----------------
 
 * John Weaver <john.weaver.astro@gmail.com>
-* Sam Cutler <secutler@umass.edu>
+* Sam Cutler <sam.cutler@cox.net>
 * Kate Whitaker <kwhitaker@umass.edu>
 
 Project Contributors
 ------------
 
-None.
+* Ivo Labbé <ivolabbe@gmail.com>
