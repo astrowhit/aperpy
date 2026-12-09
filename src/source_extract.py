@@ -39,9 +39,7 @@ def find_one(pattern):
 
 DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
-if not os.path.exists(FULLDIR_CATALOGS):
-    os.mkdir(FULLDIR_CATALOGS)
-    os.mkdir(os.path.join(FULLDIR_CATALOGS, 'figures/'))
+os.makedirs(os.path.join(FULLDIR_CATALOGS, 'figures/'), exist_ok=True)
 
 # SECONDARY PARAMETERS
 DETSCI_NAME = f'{DET_NICKNAME}_{DET_TYPE}/{DET_NICKNAME}_{DET_TYPE}.fits'
