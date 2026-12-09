@@ -417,10 +417,6 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
 
 
     return aperstats
-# Star finder
-
-
-# Make auto mask
 
 def new_workingspace(version, path='.'):
     trypath = os.path.join(path, version)
@@ -429,6 +425,80 @@ def new_workingspace(version, path='.'):
     os.mkdir(trypath)
     for dirname in ('external', 'intermediate', 'output', 'catalogs'):
         os.mkdir(os.path.join(path, f'{version}/{dirname}'))
+
+def reuse_images(version_old, version_new, path_old='.', path_new=None,
+                 raw=True, output=True, star_masks=False, det=True, kron=True):
+    """
+    Symlink existing images from one version to another to save storage space between versions when images wouldn't otherwise change.
+
+    Args:
+        version_old: source version for symlink images
+        version_new: destination version for symlink images
+        path_old: root directory that contains `version_old`
+        path_new: root directory that contains `version_new`, defaults to `path_old` if not given
+        raw: if True, symlink all images in version_old/external
+        output: if True, symlink all images in version_old/output
+        star_masks: if True, symlink all auto star masks in version_old/output/star_masks
+        det: if True, symlink all detection images in version_old/catalogs/{DET_NAME} for all DET_NAME
+        kron: if True, symlink all KRON images in version_old/catalogs/{DET_NAME}/{KERNEL} for all DET_NAME
+    Raises:
+        FileNotFoundError: the full path to `version_old` does not exist
+    """
+    trypath_old = os.path.join(path_old, version_old)
+    if not os.path.exists(trypath_old):
+        raise FileNotFoundError(f'Old path does not exist! {trypath_old}')
+
+    if path_new is None: path_new = path_old # assume paths are same if not provided
+    else: os.makedirs(path_new, exist_ok=True) # make path_new if it doesn't exist
+    trypath_new = os.path.join(path_new, version_new)
+    try:
+        new_workingspace(version=version_new, path=path_new)
+    except RuntimeError:
+        print(f'New path already exists ({trypath_new})! ',
+              'Symlinking images only!')
+
+    if raw:
+        images = glob.glob(os.path.join(trypath_old, 'external/*.fits*'))
+        for image in images:
+            os.symlink(image, image.replace(trypath_old, trypath_new))
+
+    if output:
+        images = glob.glob(os.path.join(trypath_old, 'output/*.fits*'))
+        for image in images:
+            # don't symlink the gaia table if not symlinking star_masks too
+            if 'gaia' in image and not star_masks: 
+                continue
+            os.symlink(image, image.replace(trypath_old, trypath_new))
+
+    if star_masks:
+        os.makedirs(os.path.join(trypath_new, 'output/star_masks/'), exist_ok=True)
+        images = glob.glob(os.path.join(trypath_old, 'output/star_masks/*'))
+        for image in images:
+            os.symlink(image, image.replace(trypath_old, trypath_new))
+
+    if det or kron:
+        det_paths_old = glob.glob(os.path.join(trypath_old, 'catalogs/*/'))
+        for det_path_old in det_paths_old:
+            det_path_new = det_path_old.replace(trypath_old, trypath_new)
+            os.makedirs(det_path_new, exist_ok=True)
+            if det:
+                images = glob.glob(os.path.join(det_path_old, '*.fits*'))
+                for image in images:
+                    os.symlink(image, image.replace(det_path_old, det_path_new))
+
+            if kron:
+                FILTER_TOKEN = re.compile(r"^f\d{3,4}[a-z]{1,2}\d?$", re.IGNORECASE)
+                kron_paths_old = [os.path.join(det_path_old, f)
+                                  for f in os.listdir(det_path_old)
+                                  if FILTER_TOKEN.match(f)]
+                for kron_path_old in kron_paths_old:
+                    kron_path_new = kron_path_old.replace(trypath_old, trypath_new)
+                    os.makedirs(kron_path_new, exist_ok=True)
+                    kernel = os.path.basename(kron_path_old)
+                    images = glob.glob(os.path.join(kron_path_old, f'*_KRON_K{kernel}*.fits*'))
+                    for image in images:
+                        os.symlink(image, image.replace(kron_path_old, kron_path_new))
+    
 
 
 from photutils.aperture import aperture_photometry, CircularAperture
