@@ -30,6 +30,10 @@ import matplotlib.pyplot as plt
 from collections import Counter
 import glob
 from tqdm import tqdm
+try:  # run from src/ (pipeline scripts) or with src/ on sys.path
+    from band_files import find_band_file
+except ImportError:  # imported as a package module, e.g. 'from src.webb_tools import psf_cog'
+    from .band_files import find_band_file
 import warnings
 import sys
 
@@ -791,9 +795,10 @@ def make_cutout(ra, dec, size, nickname, filters, dir_images, precomp=None, row=
         print(filt)
 
         if precomp is None:
-            fn = glob.glob(os.path.join(dir_images, f'*{filt}*_skysubvar.fits.gz'))[0]
-            if not os.path.exists(fn):
-                print(f'WARNING -- image for {filt} does not exist at {fn}. Skipping!')
+            try:  # whole band token: 'f606w' never matches an 'f606wu' image
+                fn = find_band_file(dir_images, filt, '_skysubvar')
+            except FileNotFoundError as e:
+                print(f'WARNING -- {e}. Skipping {filt}!')
                 continue
             hdu = fits.open(fn)[0]
             img = hdu.data
@@ -1181,7 +1186,7 @@ def get_epoch(row, filt):
             prov = 'CALACS'
 
         # obs_id = f'{row['FILE'].split('_')[0][:-3]}{extension}'
-        obs_id = f'{row['FILE']}*'
+        obs_id = f'{row["FILE"]}*'
         try:
             obs_table = Observations.query_criteria(obs_collection='HST', instrument_name=inst, 
                                                     provenance_name=prov, filters=filt.upper(),
@@ -1523,13 +1528,16 @@ def transform_polygon_ordered(polygon_region, scale, pa_deg=0, target_xy=None, o
 
 
 def build_star_mask(sciname, whtname, gaia_table, wcs_table, outname='', cutout_size=151, 
-                    delta=None, gamma=None, spike_width=None, rank=2, conn=2, niter=None):
-    
-    FILTER_TOKEN = re.compile(r'[-_]f\d{3,4}[a-z]{1,2}\d?_?', re.IGNORECASE)
-    rs = FILTER_TOKEN.search(sciname.lower())
-    if not rs:
-        raise ValueError(f"Filter token not found in '{sciname}'")
-    filt = rs.group(0).lstrip('-_').rstrip('_').lower()
+                    delta=None, gamma=None, spike_width=None, rank=2, conn=2, niter=None, filt=None):
+    # filt: band name, used for the instrument settings and the output names '{outname}_{filt}_*'. Pass it
+    # (combine_catalogs_kronlike.py does); without it the band is read from the image's file name (not its
+    # folders): the first whole token like f444w, f150w2, f606wu, with any separators around it
+    if filt is None:
+        rs = re.search(r'(?<![a-z0-9])f\d{3,4}[a-z]{1,2}\d?(?![a-z0-9])', os.path.basename(sciname), re.IGNORECASE)
+        if not rs:
+            raise ValueError(f"no filter name found in '{os.path.basename(sciname)}': pass filt=")
+        filt = rs.group(0)
+    filt = filt.lower()
 
     if gamma is None:
         if filt.upper() in FILTERS_WFC:

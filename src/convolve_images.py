@@ -2,6 +2,7 @@ import os, sys
 from astropy.io import fits
 import numpy as np
 import glob
+from band_files import has_band
 from astropy.convolution import convolve, convolve_fft
 from scipy.signal import fftconvolve
 import time
@@ -45,11 +46,12 @@ for filename in SCI_FILENAMES:
         outsciname = outsciname.replace(DIR_IMAGES, DIR_OUTPUT)
         outwhtname = outwhtname.replace(DIR_IMAGES, DIR_OUTPUT)
 
-    # exact filename token: 'f606w' must not match an 'f606wu' file
-    bands = [b for b in FILTERS if f'_{b}_' in os.path.basename(filename)]
+    # whole band token before '_sci...', any separators ('-f606w_', '_f606w_'); 'f606w' never matches 'f606wu'
+    stem = os.path.basename(filename).split(f'_sci{SKYEXT}.fits')[0]
+    bands = [b for b in FILTERS if has_band(stem, b)]
     if len(bands) != 1:
-        print(f'Expected exactly one configured band in filename {filename}, found {bands}! Check your config for requested bands!')
-        sys.exit(1)
+        raise ValueError(f'Expected exactly one configured band in filename {filename}, found {bands}.',
+                         'Check FILTERS in your config.')
     band = bands[0]
 
     fn_weight = filename.replace(DIR_OUTPUT, DIR_IMAGES).replace(WHT_REPLACE[0], WHT_REPLACE[1])

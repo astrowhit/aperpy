@@ -20,6 +20,7 @@ sys.path.insert(0, PATH_CONFIG)
 from config import DIR_PSFS, PIXEL_SCALE, DIR_IMAGES, DIR_OUTPUT, FILTERS, PHOT_ZP, \
                 MATCH_BAND, SKYEXT, DIR_KERNELS, MAGLIM, PSF_DICT, OVERWRITE
 from psf_tools import *
+from band_files import find_band_file
 try:
     from config import PSF_EXCLUDE_POSITIONS
 except ImportError:  # older configs predate this option
@@ -31,28 +32,27 @@ except ImportError:
 
 def existing_starcat(band):
     # new name '{band}_star_cat.fits', or the pre-aperpy-2 '<image name>_star_cat.fits'; exact band token
-    hits = glob.glob(os.path.join(PSF_STARCAT_DIR, f'{band}_star_cat.fits'))
-    if not hits:
-        hits = glob.glob(os.path.join(PSF_STARCAT_DIR, f'*_{band}_*star_cat.fits'))
-    if len(hits) != 1:
-        sys.exit(f'ERROR :: expected exactly one star catalog for {band} in {PSF_STARCAT_DIR}, found {len(hits)}: {hits}')
-    return hits[0]
+    exact = os.path.join(PSF_STARCAT_DIR, f'{band}_star_cat.fits')
+    if os.path.isfile(exact):
+        return exact
+    return find_one(PSF_STARCAT_DIR, band, 'star_cat', ('.fits',))
 
-def find_one(pattern):
-    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu);
-    # '.fits*' also matches backups such as 'sci.fits.gz.og', so keep only real FITS files
-    hits = [h for h in glob.glob(pattern) if h.endswith(('.fits', '.fits.gz'))]
-    if len(hits) != 1:
-        sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
-    return hits[0]
+def find_one(directory, band, suffix, endings=('.fits', '.fits.gz')):
+    # the band as a whole token anywhere before the suffix: '_f606w_', '-f606w_', '-f606w-clear_' all match,
+    # 'f606wu' does not (band_files.py); exactly one file, never a backup such as 'sci.fits.gz.og'
+    try:
+        return find_band_file(directory, band, suffix, endings)
+    except FileNotFoundError as e:
+        sys.exit(f'ERROR :: {e}')
 
-def psf_pattern(band):
-    return DIR_PSFS + f'*{band.lower()}_psf.fits'  # '*f606w_psf.fits' does not match 'f606wu_psf.fits'
+def psf_file(band):
+    # '<band>_psf.fits' (or '<...band>_psf.fits'); not '_psf_cat.fits' / '_psf_norm.fits'
+    return find_one(DIR_PSFS, band, '_psf', ('.fits',))
 
 def sci_image(band):
-    # sky-subtracted images live in DIR_OUTPUT, raw ones in DIR_IMAGES; match the band token exactly
+    # sky-subtracted images live in DIR_OUTPUT, raw ones in DIR_IMAGES
     dir_sci = DIR_IMAGES if SKYEXT == '' else DIR_OUTPUT
-    return find_one(os.path.join(dir_sci, f'*_{band}_*sci{SKYEXT}.fits*'))
+    return find_one(dir_sci, band, f'sci{SKYEXT}')
 
 outdir = DIR_PSFS
 if not os.path.exists(outdir):
@@ -118,7 +118,7 @@ for pfilt in use_filters:
         peaks = Table.read(fn_starcat)
         peaks.write(os.path.join(plotdir, f'{pfilt}_star_cat.fits'), overwrite=True) # where AUTOSTAR looks
     else:
-        peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir,
+        peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir, filt=pfilt,
             label=pfilt, zp=PHOT_ZP[pfilt], range=range, radii=radii,
             threshold_max=threshold_max, mag_lim=mag_lim, npeaks=npeaks,
             exclude_positions=PSF_EXCLUDE_POSITIONS)
@@ -218,7 +218,7 @@ nfilt = len(use_filters[1:])
 plt.figure(figsize=(30,nfilt*4))
 npanel = 7
 
-target_psf = fits.getdata(find_one(psf_pattern(MATCH_BAND)))
+target_psf = fits.getdata(psf_file(MATCH_BAND))
 target_psf /= target_psf.sum()
 
 print(f'Plotting kernel checkfile...')
@@ -226,7 +226,7 @@ for i, pfilt in enumerate(use_filters[1:]):
 
     print(DIR_PSFS)
     print(pfilt.lower())
-    psfname = find_one(psf_pattern(pfilt))
+    psfname = psf_file(pfilt)
     outname = DIR_KERNELS+os.path.basename(psfname).replace('psf','kernel')
 
     filt_psf = fits.getdata(psfname)

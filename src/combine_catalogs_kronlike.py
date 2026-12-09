@@ -13,6 +13,7 @@ from astroquery.svo_fps import SvoFps
 import extinction
 import matplotlib.pyplot as plt
 from webb_tools import psf_cog, fit_apercurve, crossmatch, segment_overlap
+from band_files import find_band_file
 from astropy.convolution import convolve
 
 import warnings
@@ -590,14 +591,15 @@ if AUTOSTAR_USE:
     for filt in AUTOSTAR_BANDS:
         print(filt)
         # find_stars now writes '{filt}_star_cat.fits'; runs made before aperpy-2 wrote '<image name>_star_cat.fits'.
-        # Prefer the new name, fall back to the old one; exact band token ('f606w' must not match 'f606wu')
+        # Prefer the new name, fall back to the old one; whole band token ('f606w' never matches 'f606wu')
         diagdir = os.path.join(DIR_PSFS, '../diagnostics/')
-        hits = glob.glob(os.path.join(diagdir, f'{filt}_star_cat.fits'))
-        if not hits:
-            hits = glob.glob(os.path.join(diagdir, f'*_{filt}_*star_cat.fits'))
-        if len(hits) != 1:
-            sys.exit(f'ERROR :: expected exactly one PSF star catalog for {filt}, found {len(hits)}: {hits}')
-        startab = Table.read(hits[0])
+        fn_starcat = os.path.join(diagdir, f'{filt}_star_cat.fits')
+        if not os.path.isfile(fn_starcat):
+            try:
+                fn_starcat = find_band_file(diagdir, filt, 'star_cat', ('.fits',))
+            except FileNotFoundError as e:
+                raise FileNotFoundError(f'ERROR :: PSF star catalog for {filt}: {e}')
+        startab = Table.read(fn_starcat)
         mCATALOG_autostar, mtab_autostar = crossmatch(maincat, startab, [AUTOSTAR_XMATCH_RADIUS], plot=True)
         SEL_AUTOSTAR_FILTER = np.isin(maincat['ID'], mCATALOG_autostar['ID'])
         if filt == AUTOSTAR_BANDS[0]:
@@ -824,20 +826,13 @@ if REGMASK_USE:
         DIR_MASKS = os.path.join(DIR_OUTPUT, 'star_masks/')
         os.makedirs(DIR_MASKS, exist_ok=True)
 
-        def find_one_fits(pattern):
-            # exact band token in the pattern ('f606w' must not match 'f606wu'); skip backups such as '.fits.gz.og'
-            hits = [h for h in glob.glob(pattern) if h.endswith(('.fits', '.fits.gz'))]
-            if len(hits) != 1:
-                sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
-            return hits[0]
-
         from regions import CircleSkyRegion, Regions
         tab_gaia = tab_gaia[tab_gaia['phot_g_mean_mag']<19]
         detcoords = SkyCoord(tab_gaia['ra'], tab_gaia['dec'])
         gaiaregs = []
         for coord, obj in zip(detcoords, tab_gaia):
             gaiaregs.append(CircleSkyRegion(coord, 5*u.arcsec, visual={'color':'red'}, 
-                            meta={'text':f'{obj['phot_g_mean_mag']:.2f}; {obj['pmra']:.1f}; {obj['pmdec']:.1f}'}))
+                            meta={'text':f'{obj["phot_g_mean_mag"]:.2f}; {obj["pmra"]:.1f}; {obj["pmdec"]:.1f}'}))
 
         gaiareg = Regions(gaiaregs)
         gaiareg.write(os.path.join(DIR_MASKS, 'gaia.reg'), overwrite=True, format='ds9')
@@ -859,14 +854,14 @@ if REGMASK_USE:
                 else:
                     DIR_PHOTSCI = DIR_OUTPUT
 
-                PATH_PHOTSCI = find_one_fits(os.path.join(DIR_PHOTSCI, f'*_{pfilt}_*sci{SKYEXT}.fits*'))
-                PATH_PHOTWHT = find_one_fits(os.path.join(DIR_PHOTWHT, f'*_{pfilt}_*wht.fits*'))
+                PATH_PHOTSCI = find_band_file(DIR_PHOTSCI, pfilt, f'sci{SKYEXT}')
+                PATH_PHOTWHT = find_band_file(DIR_PHOTWHT, pfilt, 'wht')
 
                 try:
-                    wcs_table = glob.glob(os.path.join(DIR_IMAGES, f'*{pfilt}*wcs.csv'))[0]
-                except:
-                    raise FileNotFoundError(f'{pfilt.upper()} WCS table does not exist. Check DJA.')
-                build_star_mask(PATH_PHOTSCI, PATH_PHOTWHT, tab_gaia, wcs_table, STARMASK_NAME)
+                    wcs_table = find_band_file(DIR_IMAGES, pfilt, 'wcs', ('.csv',))
+                except FileNotFoundError as e:
+                    raise FileNotFoundError(f'{pfilt.upper()} WCS table: {e}. Check DJA.') from None
+                build_star_mask(PATH_PHOTSCI, PATH_PHOTWHT, tab_gaia, wcs_table, STARMASK_NAME, filt=pfilt)
             
             star_mask = fits.getdata(fn_mask)
             

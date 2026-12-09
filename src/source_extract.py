@@ -9,7 +9,9 @@ import os, sys, glob
 from astropy.convolution import Gaussian2DKernel, Tophat2DKernel
 from regions import EllipseSkyRegion, Regions
 from webb_tools import empty_apertures, fit_apercurve, compute_isofluxes, find_friends, crossmatch
+from band_files import find_band_file
 import gc
+import hashlib, json
 
 import sys
 PATH_CONFIG = sys.argv[1]
@@ -28,14 +30,6 @@ except ImportError:
 # MAIN PARAMETERS
 DET_NICKNAME = sys.argv[2]
 KERNEL = sys.argv[3]
-
-def find_one(pattern):
-    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu);
-    # '.fits*' also matches backups such as 'sci.fits.gz.og', so keep only real FITS files
-    hits = [h for h in glob.glob(pattern) if h.endswith(('.fits', '.fits.gz'))]
-    if len(hits) != 1:
-        sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
-    return hits[0]
 
 DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
@@ -84,192 +78,236 @@ else:
 
 # SOME BASIC INFO
 pixel_scale = utils.proj_plane_pixel_scales(detwcs)[0] * 3600
-print(f'Pixel scale: {pixel_scale}')
+print(f'Pixel scale: {pixel_scale:.2f}')
 area = np.sum((detwht!=0) & (detmask==0) & (~np.isnan(detsci))) * (pixel_scale  / 3600)**2
-print(f'Area of detection image: {area} deg2')
+print(f'Area of detection image: {area:.2g} deg2')
 
-# SOURCE DETECTION
-print('SOURCE DETECTION...')
-kerneldict = {}
-if 'kerneltype' not in DETECTION_PARAMS.keys():
-    kernel_func = Gaussian2DKernel
-    kerneldict['x_stddev'] = DETECTION_PARAMS['kernelfwhm']/2.35
-else:
-    if DETECTION_PARAMS['kerneltype'] == 'gauss':
-        kernel_func = Gaussian2DKernel
-        kerneldict['x_stddev'] = DETECTION_PARAMS['kernelfwhm']/2.35
-
-    elif DETECTION_PARAMS['kerneltype'] == 'tophat':
-        kernel_func = Tophat2DKernel
-        kerneldict['radius'] = DETECTION_PARAMS['kernelfwhm']
-
-
-
-if 'kernelsize' in DETECTION_PARAMS.keys():
-    kerneldict['x_size'] = DETECTION_PARAMS['kernelsize']
-    kerneldict['y_size'] = DETECTION_PARAMS['kernelsize']
-
-kerneldict['factor']=1
-
-kernel = np.array(kernel_func(**kerneldict))
-sep.set_extract_pixstack(10000000) # big image...
-sep.set_sub_object_limit(10000)
-del DETECTION_PARAMS['kernelfwhm']
-if 'kerneltype' in DETECTION_PARAMS.keys():
-    del DETECTION_PARAMS['kerneltype']
-if 'kernelsize' in DETECTION_PARAMS.keys():
-    del DETECTION_PARAMS['kernelsize']
-objects, segmap = sep.extract(
-                detsci,
-                err=deterr,
-                filter_type='matched',
-                filter_kernel=kernel,
-                segmentation_map=True,
-                **DETECTION_PARAMS
-                )
-
-print(f'Detected {len(objects)} objects.')
-
-
-hdul = fits.HDUList()
-hdul.append(fits.ImageHDU(name='SEGMAP', data=segmap, header=dethead))
+# DETECTION OUTPUTS: the catalog, segmentation map, friends table and region file. A rerun reuses them (and skips
+# detection) when all exist and the catalog's DETHASH matches the detection inputs below; OVERWRITE = True redoes it.
 SEGMAP_NAME_ORIG = f'{DET_NICKNAME}_SEGMAP_orig.fits'
 SEGMAP_NAME = f'{DET_NICKNAME}_SEGMAP.fits'
 if IS_COMPRESSED:
      SEGMAP_NAME_ORIG +='.gz'
      SEGMAP_NAME +='.gz'
-hdul.writeto(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME_ORIG), overwrite=True)
+DETCATALOG_NAME = f'{DET_NICKNAME}_DET_CATALOG.fits'
+PATH_SEGMAP = os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME)
+PATH_DETCATALOG = os.path.join(FULLDIR_CATALOGS, DETCATALOG_NAME)
+PATH_FRIENDS = os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_friends.pickle')
+PATH_OBJREG = os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_OBJECTS.reg')
 
-# CLEAN UP
-catalog = Table(objects)
-idlist_init = 1+np.arange(len(catalog))
-catalog.add_column(Column(idlist_init, name='ID'), 0)
-detcoords = detwcs.pixel_to_world(catalog['x'], catalog['y'])
-catalog['RA'] = [c.ra for c in detcoords]
-catalog['DEC'] = [c.dec for c in detcoords]
-catalog['FLAG_DEBLEND'] = catalog['flag'] & sep.OBJ_MERGED
+def detection_fingerprint():
+    # SHA-256 of everything the detection outputs depend on: the detection settings, the ID crossmatch or floor,
+    # GROW_SEGMAP (friends), and the size and modification time of each input file
+    xcat = XCAT_FILENAMES_MAIN[DET_NICKNAME.split('_')[0]] if isinstance(XCAT_FILENAMES_MAIN, dict) \
+        else XCAT_FILENAMES_MAIN
+    settings = {'DETECTION_PARAMS': DETECTION_PARAMS, 'ID_FLOOR': ID_FLOOR, 'FLAG_CLEANED': FLAG_CLEANED,
+                'GROW_SEGMAP': GROW_SEGMAP, 'XCAT_FILENAMES_MAIN': xcat}
+    if xcat is not None:
+        settings.update(XCAT_NAME_MAIN=XCAT_NAME_MAIN, XCAT_RAD_MAIN=XCAT_RAD_MAIN)
+    settings['files'] = {f: [os.path.getsize(f), os.path.getmtime(f)]
+                         for f in (PATH_DETSCI, PATH_DETWHT, PATH_DETMASK, xcat) if f not in (None, 'None')}
+    return hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode()).hexdigest()
 
-if FLAG_CLEANED and not DETECTION_PARAMS['clean']:
-    print('Finding would-be cleaned sources...')
-    DETECTION_PARAMS['clean'] = True
-
-    obj_cleaned, _ = sep.extract(
-                detsci,
-                err=deterr,
-                filter_type='matched',
-                filter_kernel=kernel,
-                segmentation_map=True,
-                **DETECTION_PARAMS
-                )
-    
-    clean_cat = Table(obj_cleaned)
-    cleancoords = detwcs.pixel_to_world(clean_cat['x'], clean_cat['y'])
-    clean_cat['RA'] = [c.ra for c in cleancoords]
-    clean_cat['DEC'] = [c.dec for c in cleancoords]
-    
-    xmc,_ = crossmatch(catalog, clean_cat, 
-                        thresh=[0.08*u.arcsec],
-                        unique=True, return_idx=False)
-    
-    is_cleaned = ~np.isin(catalog['ID'], xmc['ID'])
-    print(f'{np.sum(is_cleaned)} removed by cleaning.')
-    catalog['FLAG_CLEAN'] = is_cleaned.astype(int)
-
-    del obj_cleaned
-    del clean_cat
-    del cleancoords
-
-try:
-    XCAT_FILENAMES_MAIN = XCAT_FILENAMES_MAIN[DET_NICKNAME.split('_')[0]]
-except:
-    if XCAT_FILENAMES_MAIN is None:
-        pass
-    else:
-        print('XCAT_FILENAMES_MAIN must be a dict or None, see config')
-        raise
-
-if XCAT_FILENAMES_MAIN is None and ID_FLOOR <= 0:
-    os.rename(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME_ORIG), 
-              os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME))
-
+DET_FINGERPRINT = detection_fingerprint()
+missing = [p for p in (PATH_DETCATALOG, PATH_SEGMAP, PATH_FRIENDS, PATH_OBJREG) if not os.path.exists(p)]
+if OVERWRITE:
+    REUSE_DETECTION = False
+    why = 'OVERWRITE = True'
+elif missing:
+    REUSE_DETECTION = False
+    why = f'missing {[os.path.basename(p) for p in missing]}'
 else:
-    if XCAT_FILENAMES_MAIN is not None:
+    try:
+        REUSE_DETECTION = fits.getheader(PATH_DETCATALOG, 1).get('DETHASH') == DET_FINGERPRINT
+    except OSError:
+        REUSE_DETECTION = False
+    why = ('detection image, detection settings or ID matching changed since '
+           f'{DETCATALOG_NAME} was written (or it predates this check)')
 
-        print(f'Crossmatching IDs to {os.path.basename(XCAT_FILENAMES_MAIN)}...')
+if REUSE_DETECTION:
+    print(f'Detection outputs exist and match the detection image and settings: reusing {DETCATALOG_NAME}, '
+          f'{SEGMAP_NAME}, the friends table and the region file.\n'
+          'Check OVERWRITE param in config if this is not the desired effect.')
+    segmap = fits.getdata(PATH_SEGMAP, 'SEGMAP')
+    segmap = segmap.astype(segmap.dtype.newbyteorder('='))
+else:
+    print(f'Running detection ({why}).')
+    # SOURCE DETECTION
+    print('SOURCE DETECTION...')
+    kerneldict = {}
+    if 'kerneltype' not in DETECTION_PARAMS.keys():
+        kernel_func = Gaussian2DKernel
+        kerneldict['x_stddev'] = DETECTION_PARAMS['kernelfwhm']/2.35
+    else:
+        if DETECTION_PARAMS['kerneltype'] == 'gauss':
+            kernel_func = Gaussian2DKernel
+            kerneldict['x_stddev'] = DETECTION_PARAMS['kernelfwhm']/2.35
 
-        cat_match = Table.read(XCAT_FILENAMES_MAIN)
-        _,_,idx1,idx2 = crossmatch(catalog, cat_match, 
-                                thresh=[XCAT_RAD_MAIN*u.arcsec],
-                                unique=True, return_idx=True)
-        
-        new_labels=np.full(len(catalog),-99,dtype=int)
-        new_labels[idx1]=cat_match[XCAT_NAME_MAIN][idx2]
+        elif DETECTION_PARAMS['kerneltype'] == 'tophat':
+            kernel_func = Tophat2DKernel
+            kerneldict['radius'] = DETECTION_PARAMS['kernelfwhm']
 
-        nsources_matched = np.sum(new_labels>0)
-        nsources_unmatched = len(new_labels) - nsources_matched
+    if 'kernelsize' in DETECTION_PARAMS.keys():
+        kerneldict['x_size'] = DETECTION_PARAMS['kernelsize']
+        kerneldict['y_size'] = DETECTION_PARAMS['kernelsize']
 
-        id_start = max(np.max(new_labels), 0) + 1 # with no match the max is -99: new IDs would include 0 (sky)
-        new_labels[new_labels<0] = np.arange(id_start, id_start + nsources_unmatched)
-        assert np.all(new_labels > 0) and len(np.unique(new_labels)) == len(new_labels), 'crossmatched IDs not positive and unique'
+    kerneldict['factor'] = 1
+
+    kernel = np.array(kernel_func(**kerneldict))
+    sep.set_extract_pixstack(10000000) # big image...
+    sep.set_sub_object_limit(10000)
+    del DETECTION_PARAMS['kernelfwhm']
+    if 'kerneltype' in DETECTION_PARAMS.keys():
+        del DETECTION_PARAMS['kerneltype']
+    if 'kernelsize' in DETECTION_PARAMS.keys():
+        del DETECTION_PARAMS['kernelsize']
+    objects, segmap = sep.extract(
+                    detsci,
+                    err=deterr,
+                    filter_type='matched',
+                    filter_kernel=kernel,
+                    segmentation_map=True,
+                    **DETECTION_PARAMS
+                    )
+
+    print(f'Detected {len(objects)} objects.')
+
+
+    hdul = fits.HDUList()
+    hdul.append(fits.ImageHDU(name='SEGMAP', data=segmap, header=dethead))
+    hdul.writeto(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME_ORIG), overwrite=True)
+
+    # CLEAN UP
+    catalog = Table(objects)
+    idlist_init = 1+np.arange(len(catalog))
+    catalog.add_column(Column(idlist_init, name='ID'), 0)
+    detcoords = detwcs.pixel_to_world(catalog['x'], catalog['y'])
+    catalog['RA'] = [c.ra for c in detcoords]
+    catalog['DEC'] = [c.dec for c in detcoords]
+    catalog['FLAG_DEBLEND'] = catalog['flag'] & sep.OBJ_MERGED
+
+    if FLAG_CLEANED and not DETECTION_PARAMS['clean']:
+        print('Finding would-be cleaned sources...')
+        DETECTION_PARAMS['clean'] = True
+
+        obj_cleaned, _ = sep.extract(
+                    detsci,
+                    err=deterr,
+                    filter_type='matched',
+                    filter_kernel=kernel,
+                    segmentation_map=True,
+                    **DETECTION_PARAMS
+                    )
+
+        clean_cat = Table(obj_cleaned)
+        cleancoords = detwcs.pixel_to_world(clean_cat['x'], clean_cat['y'])
+        clean_cat['RA'] = [c.ra for c in cleancoords]
+        clean_cat['DEC'] = [c.dec for c in cleancoords]
+
+        xmc,_ = crossmatch(catalog, clean_cat, 
+                            thresh=[0.08*u.arcsec],
+                            unique=True, return_idx=False)
+
+        is_cleaned = ~np.isin(catalog['ID'], xmc['ID'])
+        print(f'{np.sum(is_cleaned)} removed by cleaning.')
+        catalog['FLAG_CLEAN'] = is_cleaned.astype(int)
+
+        del obj_cleaned
+        del clean_cat
+        del cleancoords
+
+    try:
+        XCAT_FILENAMES_MAIN = XCAT_FILENAMES_MAIN[DET_NICKNAME.split('_')[0]]
+    except:
+        if XCAT_FILENAMES_MAIN is None:
+            pass
+        else:
+            print('XCAT_FILENAMES_MAIN must be a dict or None, see config')
+            raise
+
+    if XCAT_FILENAMES_MAIN is None and ID_FLOOR <= 0:
+        os.rename(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME_ORIG), 
+                  os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME))
 
     else:
-        print(f'\n Adding ID floor of {ID_FLOOR}...')
-        new_labels = idlist_init + ID_FLOOR
+        if XCAT_FILENAMES_MAIN is not None:
 
-    catalog['ID'] = new_labels.astype(np.int32)
-    catalog.sort('ID')
+            print(f'Crossmatching IDs to {os.path.basename(XCAT_FILENAMES_MAIN)}...')
 
-    mapping = Table({'old_ids':idlist_init, 'new_ids':new_labels})
-    mapping.write(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_NEW_ID_MAPPING.txt'),
-                  overwrite=True, format='ascii')
+            cat_match = Table.read(XCAT_FILENAMES_MAIN)
+            _,_,idx1,idx2 = crossmatch(catalog, cat_match, 
+                                    thresh=[XCAT_RAD_MAIN*u.arcsec],
+                                    unique=True, return_idx=True)
 
-    # label_mapping = {id_o:id_n for id_o,id_n in zip(idlist_init, new_labels)}
-    # label_mapping[0] = 0
+            new_labels=np.full(len(catalog),-99,dtype=int)
+            new_labels[idx1]=cat_match[XCAT_NAME_MAIN][idx2]
 
-    # segmap_new = np.vectorize(label_mapping.get)(segmap)
-    # segmap = np.copy(segmap_new).astype(np.int32)
-    # del segmap_new
+            nsources_matched = np.sum(new_labels>0)
+            nsources_unmatched = len(new_labels) - nsources_matched
 
-    # relabel through a lookup array: old IDs are 1..N and 0 is sky, so lut[segmap] is exact
-    # (np.vectorize over a dict took hours on a 1e8-pixel segmap)
-    lut = np.zeros(int(np.max(idlist_init)) + 1, dtype=np.int32)
-    lut[idlist_init] = new_labels
-    segmap = lut[segmap]
-    gc.collect()
+            id_start = max(np.max(new_labels), 0) + 1 # with no match the max is -99: new IDs would include 0 (sky)
+            new_labels[new_labels<0] = np.arange(id_start, id_start + nsources_unmatched)
+            assert np.all(new_labels > 0) and len(np.unique(new_labels)) == len(new_labels), 'crossmatched IDs not positive and unique'
 
-    hdul['SEGMAP'].data = segmap
-    hdul.writeto(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME), overwrite=True)
+        else:
+            print(f'\n Adding ID floor of {ID_FLOOR}...')
+            new_labels = idlist_init + ID_FLOOR
 
-print('CONSTRUCTING ASSOCIATION TABLE OF NEIGHBORS...')
-friends = find_friends(segmap, grow=GROW_SEGMAP)
-import pickle
-with open(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_K{KERNEL}_friends.pickle'), 'wb') as handle:
-    pickle.dump(friends, handle, protocol=pickle.HIGHEST_PROTOCOL)
+        catalog['ID'] = new_labels.astype(np.int32)
+        catalog.sort('ID')
 
-print('BUILDING REGION FILE...')
-regs = []
-detcoords = detwcs.pixel_to_world(catalog['x'], catalog['y'])
-for coord, obj in zip(detcoords, catalog):
-    width = 2*obj['a'] * pixel_scale / 3600. * u.deg
-    height = 2*obj['b'] * pixel_scale / 3600. * u.deg
-    angle = np.rad2deg(obj['theta']) * u.deg
-    objid = str(obj['ID'])
-    regs.append(EllipseSkyRegion(coord, width, height, angle, meta={'label':objid}))
-# regs = np.array(regs) # delete for numpy 2.0 version of regions
-bigreg = Regions(regs)
-bigreg.write(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_OBJECTS.reg'), overwrite=True, format='ds9')
+        mapping = Table({'old_ids':idlist_init, 'new_ids':new_labels})
+        mapping.write(os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_NEW_ID_MAPPING.txt'),
+                      overwrite=True, format='ascii')
+
+        # label_mapping = {id_o:id_n for id_o,id_n in zip(idlist_init, new_labels)}
+        # label_mapping[0] = 0
+
+        # segmap_new = np.vectorize(label_mapping.get)(segmap)
+        # segmap = np.copy(segmap_new).astype(np.int32)
+        # del segmap_new
+
+        # relabel through a lookup array: old IDs are 1..N and 0 is sky, so lut[segmap] is exact
+        # (np.vectorize over a dict took hours on a 1e8-pixel segmap)
+        lut = np.zeros(int(np.max(idlist_init)) + 1, dtype=np.int32)
+        lut[idlist_init] = new_labels
+        segmap = lut[segmap]
+        gc.collect()
+
+        hdul['SEGMAP'].data = segmap
+        hdul.writeto(os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME), overwrite=True)
+
+    print('CONSTRUCTING ASSOCIATION TABLE OF NEIGHBORS...')
+    friends = find_friends(segmap, grow=GROW_SEGMAP)
+    import pickle
+    with open(PATH_FRIENDS, 'wb') as handle:
+        pickle.dump(friends, handle, protocol=pickle.HIGHEST_PROTOCOL)
+
+    print('BUILDING REGION FILE...')
+    regs = []
+    detcoords = detwcs.pixel_to_world(catalog['x'], catalog['y'])
+    for coord, obj in zip(detcoords, catalog):
+        width = 2*obj['a'] * pixel_scale / 3600. * u.deg
+        height = 2*obj['b'] * pixel_scale / 3600. * u.deg
+        angle = np.rad2deg(obj['theta']) * u.deg
+        objid = str(obj['ID'])
+        regs.append(EllipseSkyRegion(coord, width, height, angle, meta={'label':objid}))
+    # regs = np.array(regs) # delete for numpy 2.0 version of regions
+    bigreg = Regions(regs)
+    bigreg.write(PATH_OBJREG, overwrite=True, format='ds9')
+
+
+    # WRITE OUT
+    print(f'DONE. Writing out detection-only catalog.')
+    catalog.meta['DETHASH'] = DET_FINGERPRINT  # what this detection was made from (see above)
+    catalog.write(PATH_DETCATALOG, overwrite=True)
+    del catalog
 
 segmap[np.isnan(detsci)] = -99
 del detsci
 del detwht
 del detmask
 del deterr
-
-# WRITE OUT
-print(f'DONE. Writing out detection-only catalog.')
-DETCATALOG_NAME = f'{DET_NICKNAME}_DET_CATALOG.fits'
-catalog.write(os.path.join(FULLDIR_CATALOGS, DETCATALOG_NAME), overwrite=True)
-del catalog
 
 if FILTERS is None:
     sys.exit()
@@ -297,13 +335,8 @@ if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
         for PHOT_NICKNAME in KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]]:
             ext=f'_{KERNEL}-matched'
             dir_weight = DIR_OUTPUT
-            PHOTSCI_NAME = f'*_{PHOT_NICKNAME}_*sci{SKYEXT}{ext}.fits'
-            PHOTWHT_NAME = f'*_{PHOT_NICKNAME}_*wht{ext}.fits'
-            if IS_COMPRESSED:
-                PHOTSCI_NAME += '.gz'
-                PHOTWHT_NAME += '.gz'
-            science_fnames[PHOT_NICKNAME] = find_one(os.path.join(DIR_OUTPUT, PHOTSCI_NAME))
-            weight_fnames[PHOT_NICKNAME] = find_one(os.path.join(DIR_OUTPUT, PHOTWHT_NAME))
+            science_fnames[PHOT_NICKNAME] = find_band_file(DIR_OUTPUT, PHOT_NICKNAME, f'sci{SKYEXT}{ext}')
+            weight_fnames[PHOT_NICKNAME] = find_band_file(DIR_OUTPUT, PHOT_NICKNAME, f'wht{ext}')
 
         print(science_fnames)
 
@@ -342,7 +375,12 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
     for use_kernel in ('None', KERNEL):
 
         photcatalog_name = os.path.join(FULLDIR_CATALOGS, f'{PHOT_NICKNAME}_{DET_NICKNAME}_K{use_kernel}_PHOT_CATALOG.fits')
-        if not OVERWRITE and os.path.exists(photcatalog_name): 
+        # reuse only a catalog made from the current detection (newer than the DET_CATALOG): IDs change when it is redone
+        phot_exists = os.path.exists(photcatalog_name)
+        phot_current = phot_exists and os.path.getmtime(photcatalog_name) >= os.path.getmtime(PATH_DETCATALOG)
+        if phot_exists and not phot_current:
+            print(f'{os.path.basename(photcatalog_name)} is older than {DETCATALOG_NAME}: remaking it.')
+        if not OVERWRITE and phot_current:
             print(f'{PHOT_NICKNAME}_{DET_NICKNAME}_K{use_kernel}_PHOT_CATALOG exists, ' 
                   'I will not overwrite.\nCheck OVERWRITE param in config '
                   'if this is not the desired effect.')
@@ -389,13 +427,10 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
            
 
             print(dir_images)
-            PHOTSCI_NAME = f'*_{PHOT_NICKNAME}_*sci{skyext}{ext}.fits*'
-            PHOTWHT_NAME = f'*_{PHOT_NICKNAME}_*wht{ext}.fits*'
-
-            print(PHOTSCI_NAME)
-            PATH_PHOTSCI = find_one(os.path.join(dir_images, PHOTSCI_NAME))
+            print(f'{PHOT_NICKNAME}: *sci{skyext}{ext}.fits[.gz] and *wht{ext}.fits[.gz]')
+            PATH_PHOTSCI = find_band_file(dir_images, PHOT_NICKNAME, f'sci{skyext}{ext}')
             PATH_PHOTHEAD = PATH_PHOTSCI
-            PATH_PHOTWHT = find_one(os.path.join(dir_weight, PHOTWHT_NAME))
+            PATH_PHOTWHT = find_band_file(dir_weight, PHOT_NICKNAME, f'wht{ext}')
             PATH_PHOTMASK = 'None'
 
             PHOT_ZPT = PHOT_ZP[PHOT_NICKNAME.lower()] #calc_zpt(PHOT_NICKNAME)
@@ -419,8 +454,7 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
                 photmask[photmask_user] = 1.
 
             if USE_EXPTIME:
-                PHOTEXP_NAME = f'*_{PHOT_NICKNAME}_*exp.fits*'
-                PATH_PHOTEXP = find_one(os.path.join(DIR_IMAGES, PHOTEXP_NAME))
+                PATH_PHOTEXP = find_band_file(DIR_IMAGES, PHOT_NICKNAME, 'exp')
                 photexp = fits.getdata(PATH_PHOTEXP)
 
             phothead = fits.getheader(PATH_PHOTHEAD, 0)
@@ -450,9 +484,9 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
 
         # SOME BASIC INFO
         pixel_scale = utils.proj_plane_pixel_scales(photwcs)[0] * 3600
-        print(f'Pixel scale: {pixel_scale}')
+        print(f'Pixel scale: {pixel_scale:.2f}')
         area = np.sum(np.isfinite(photwht) & (photwht > 0.) & (segmap!=-99)) * (pixel_scale  / 3600)**2
-        print(f'Usable area of photometry image: {area} deg2')
+        print(f'Usable area of photometry image: {area:.2g} deg2')
         # areas[PHOT_NICKNAME] = area
 
         catalog = Table.read(os.path.join(FULLDIR_CATALOGS, DETCATALOG_NAME))

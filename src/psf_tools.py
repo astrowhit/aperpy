@@ -24,6 +24,10 @@ import astropy.units as u
 import re
 import os
 import glob
+try:  # run from src/ (pipeline scripts) or with src/ on sys.path
+    from band_files import find_band_file
+except ImportError:  # imported as a package module, e.g. 'from src.webb_tools import psf_cog'
+    from .band_files import find_band_file
 
 import numpy as np
 
@@ -294,7 +298,8 @@ def get_filename(imagedir, filt, skyext=''):
     #     field = 'uncover_v6.0'
 
 
-    filename = glob.glob(os.path.join(imagedir, f'*{filt}*sci*{skyext}.fits.gz'))[0]
+    # whole band token ('f606w' never matches an 'f606wu' image), any separators
+    filename = find_band_file(imagedir, filt, f'sci{skyext}')
     # filename = field+'_abell2744clu_'+filt+add+'_bcgs_sci.fits.gz'
     starname = filename.replace('.fits','')+'_star_cat.fits'
 
@@ -303,9 +308,14 @@ def get_filename(imagedir, filt, skyext=''):
 
 def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,2.,4.,7.5], range=[1.2,4], mag_lim = 24.0,
                threshold_min = -0.5, threshold_max = 10, threshold_mode=[-0.2,0.2], shift_lim=2, zp=28.9, instars=None,
-               exclude_positions=None, showme=True, label='', outdir='./', plotdir='./'):
-
-    filt=re.search('[Ff][0-9][0-9][0-9][a-z]*[-_]',filename).group()[:-1]
+               exclude_positions=None, showme=True, label='', outdir='./', plotdir='./', filt=None):
+    # filt: band name, used for the output '{filt}_star_cat.fits'. Pass it (make_psfs.py does); without it the band
+    # is read from the file name: the first whole token like f444w, f150w2, f606wu (any separators around it)
+    if filt is None:
+        rs = re.search(r'(?<![a-z0-9])f\d{3,4}[a-z]{1,2}\d?(?![a-z0-9])', os.path.basename(filename), re.IGNORECASE)
+        if not rs:
+            raise ValueError(f"no filter name found in '{os.path.basename(filename)}': pass filt=")
+        filt = rs.group(0).lower()
     print(filt)
 
     img, hdr = fits.getdata(filename, header=True)
