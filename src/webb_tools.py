@@ -426,7 +426,7 @@ def new_workingspace(version, path='.'):
     for dirname in ('external', 'intermediate', 'output', 'catalogs'):
         os.mkdir(os.path.join(path, f'{version}/{dirname}'))
 
-def reuse_images(version_old, version_new, path_old='.', path_new=None,
+def reuse_images(version_old, version_new, path_old, path_new=None,
                  raw=True, output=True, star_masks=False, det=True, kron=True):
     """
     Symlink existing images from one version to another to save storage space between versions when images wouldn't otherwise change.
@@ -454,13 +454,14 @@ def reuse_images(version_old, version_new, path_old='.', path_new=None,
     try:
         new_workingspace(version=version_new, path=path_new)
     except RuntimeError:
-        print(f'New path already exists ({trypath_new})! ',
+        print(f'New path already exists ({trypath_new})!',
               'Symlinking images only!')
 
     if raw:
         images = glob.glob(os.path.join(trypath_old, 'external/*.fits*'))
         for image in images:
-            os.symlink(image, image.replace(trypath_old, trypath_new))
+            if not os.path.exists(image):
+                os.symlink(image, image.replace(trypath_old, trypath_new))
 
     if output:
         images = glob.glob(os.path.join(trypath_old, 'output/*.fits*'))
@@ -468,13 +469,15 @@ def reuse_images(version_old, version_new, path_old='.', path_new=None,
             # don't symlink the gaia table if not symlinking star_masks too
             if 'gaia' in image and not star_masks: 
                 continue
-            os.symlink(image, image.replace(trypath_old, trypath_new))
+            if not os.path.exists(image):
+                os.symlink(image, image.replace(trypath_old, trypath_new))
 
     if star_masks:
         os.makedirs(os.path.join(trypath_new, 'output/star_masks/'), exist_ok=True)
         images = glob.glob(os.path.join(trypath_old, 'output/star_masks/*'))
         for image in images:
-            os.symlink(image, image.replace(trypath_old, trypath_new))
+            if not os.path.exists(image):
+                os.symlink(image, image.replace(trypath_old, trypath_new))
 
     if det or kron:
         det_paths_old = glob.glob(os.path.join(trypath_old, 'catalogs/*/'))
@@ -484,7 +487,8 @@ def reuse_images(version_old, version_new, path_old='.', path_new=None,
             if det:
                 images = glob.glob(os.path.join(det_path_old, '*.fits*'))
                 for image in images:
-                    os.symlink(image, image.replace(det_path_old, det_path_new))
+                    if not os.path.exists(image):
+                        os.symlink(image, image.replace(det_path_old, det_path_new))
 
             if kron:
                 FILTER_TOKEN = re.compile(r"^f\d{3,4}[a-z]{1,2}\d?$", re.IGNORECASE)
@@ -497,7 +501,8 @@ def reuse_images(version_old, version_new, path_old='.', path_new=None,
                     kernel = os.path.basename(kron_path_old)
                     images = glob.glob(os.path.join(kron_path_old, f'*_KRON_K{kernel}*.fits*'))
                     for image in images:
-                        os.symlink(image, image.replace(kron_path_old, kron_path_new))
+                        if not os.path.exists(image):
+                            os.symlink(image, image.replace(kron_path_old, kron_path_new))
     
 
 
