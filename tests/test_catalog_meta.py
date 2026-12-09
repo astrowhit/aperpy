@@ -27,11 +27,20 @@ def test_detection_and_photometry_settings():
     assert m['DETBANDS'][0] == 'f277w,f356w,f444w' and m['DETMETH'][0] == 'noise-equal'
     assert (m['DETTHRSH'][0], m['DETMINAR'][0], m['DETKFWHM'][0]) == (1.2, 3, 3.5)
     assert (m['DBNTHRSH'][0], m['DBCONT'][0], m['DETCLEAN'][0]) == (32, 0.0001, False)
-    assert m['DETKTYPE'][0] == 'gauss' and m['DETOTHER'][0] == 'none'
+    assert m['DETKTYPE'][0] == 'gauss' and m['DETOTHER'][0] == 'none' and m['DETNREG'][0] == 'none'
     assert m['PHOTAPER'][0] == '0.32,0.48,0.7,1.0,1.4' and m['KRONIMG'][0] == 'f277w,f356w,f444w'
     assert (m['KRONFACT'][0], m['KRONMIN'][0], m['KRONPAR'][0]) == (2.5, 1.0, 6.0)
     assert m['MASKAPER'][0] is False and m['KOVLFRAC'][0] == 'none' and m['EASEED'][0] == 1
     assert m['BACKPARS'][0] == 'bw=128,bh=128,fw=3,fh=3,maskthresh=1,fthresh=0.0'
+
+
+def test_chi_mean_noise_regions():
+    groups = {'SW': {'filters': ['f115w', 'f150w'], 'method': 'chi-mean', 'n_regions': 3},
+              'LW': {'filters': ['f277w', 'f444w'], 'method': 'chi-mean'}}
+    conf = SimpleNamespace(DETECTION_GROUPS=groups, DETECTION_PARAMS=CONF.DETECTION_PARAMS)
+    sw = run_meta(conf, 'SW_f115w-f150w', 'f444w')
+    assert sw['DETNREG'][0] == 3 and sw['DETBANDS'][0] == 'f115w,f150w' and sw['DETMETH'][0] == 'chi-mean'
+    assert run_meta(conf, 'LW_f277w-f444w', 'f444w')['DETNREG'][0] == 2   # build_detection's default
 
 
 def test_old_config_gets_defaults():

@@ -13,6 +13,7 @@ from typing import Any
 APERPY_DIR = Path(__file__).resolve().parents[1]
 DETECTION_KEYS = ('thresh', 'minarea', 'kerneltype', 'kernelfwhm', 'kernelsize', 'deblend_nthresh', 'deblend_cont',
                   'clean', 'clean_param')
+CHI_MEAN_NREG_DEFAULT = 2   # build_detection.py's number of noise regions when the group sets no 'n_regions'
 
 
 def _value(v: Any) -> Any:
@@ -59,8 +60,10 @@ def run_meta(conf: Any, det_nickname: str, kernel: str) -> dict[str, tuple[Any, 
     cards = {
         # detection (SEP, source_extract.py)
         'DETGROUP': (det, 'detection group'),
-        'DETBANDS': (_value(group.get('filters')), 'detection image bands'),
+        'DETBANDS': (_value(group.get('filters')), 'filters in the detection image'),
         'DETMETH': (_value(group.get('method')), 'detection image combination'),
+        'DETNREG': (_value(group.get('n_regions', CHI_MEAN_NREG_DEFAULT)) if group.get('method') == 'chi-mean'
+                    else 'none', 'chi-mean noise regions (none: not chi-mean)'),
         'DETTHRSH': (_value(dp.get('thresh')), 'SEP thresh (detection-image units)'),
         'DETMINAR': (_value(dp.get('minarea')), 'SEP minarea (pix)'),
         'DETKTYPE': (_value(dp.get('kerneltype', 'gauss')), 'SEP filter kernel'),
