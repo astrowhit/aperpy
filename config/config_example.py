@@ -123,6 +123,7 @@ CHI_MEAN_FILTS = [filt for filt in FILTERS if filt.upper() not in FILTERS_WFC]
 DETECTION_GROUPS['ACS+WEBB']['filters'] = tuple(CHI_MEAN_FILTS)
 DETECTION_GROUPS['ACS+WEBB']['method'] = 'chi-mean'
 DETECTION_GROUPS['ACS+WEBB']['n_regions'] = 3
+DETECTION_GROUPS['ACS+WEBB']['positive_only'] = True
 
 DETECTION_GROUPS['LW']['filters'] = ('f277w', 'f356w', 'f444w')
 DETECTION_GROUPS['LW']['method'] = 'noise-equal'

@@ -14,6 +14,8 @@ APERPY_DIR = Path(__file__).resolve().parents[1]
 DETECTION_KEYS = ('thresh', 'minarea', 'kerneltype', 'kernelfwhm', 'kernelsize', 'deblend_nthresh', 'deblend_cont',
                   'clean', 'clean_param')
 CHI_MEAN_NREG_DEFAULT = 2   # build_detection.py's number of noise regions when the group sets no 'n_regions'
+CHI_MEAN_POSIT_DEFAULT = False   # build_detection.py defaults to not using positive only chi-mean when the group sets no 'positive_only'
+NEQ_WEIGHTING_DEFAULT = 'flat' # build_detection.py's default fnu weighting when the group sets no 'weighting'
 
 
 def _value(v: Any) -> Any:
@@ -62,8 +64,12 @@ def run_meta(conf: Any, det_nickname: str, kernel: str) -> dict[str, tuple[Any, 
         'DETGROUP': (det, 'detection group'),
         'DETBANDS': (_value(group.get('filters')), 'filters in the detection image'),
         'DETMETH': (_value(group.get('method')), 'detection image combination'),
+        'DETWHTNG': (_value(group.get('weighting', NEQ_WEIGHTING_DEFAULT)) if group.get('method') == 'noise-equal'
+                            else 'none', 'fnu weighting for noise equalized stack (none: not noise-equal)'),
         'DETNREG': (_value(group.get('n_regions', CHI_MEAN_NREG_DEFAULT)) if group.get('method') == 'chi-mean'
                     else 'none', 'chi-mean noise regions (none: not chi-mean)'),
+        'DETPOSIT': (_value(group.get('positive_only', CHI_MEAN_NREG_DEFAULT)) if group.get('method') == 'chi-mean'
+                            else 'none', 'use positive value pixels only in chi-mean detection (none: not chi-mean)'),
         'DETTHRSH': (_value(dp.get('thresh')), 'SEP thresh (detection-image units)'),
         'DETMINAR': (_value(dp.get('minarea')), 'SEP minarea (pix)'),
         'DETKTYPE': (_value(dp.get('kerneltype', 'gauss')), 'SEP filter kernel'),

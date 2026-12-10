@@ -342,9 +342,9 @@ if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
 
         # run it
         noise_equalized(KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]], outpath,
-                    science_fnames= science_fnames,
-                    weight_fnames= weight_fnames,
-                    is_compressed=IS_COMPRESSED)
+                        science_fnames= science_fnames,
+                        weight_fnames= weight_fnames,
+                        is_compressed=IS_COMPRESSED)
         PATH_KRONSCI = f'{outpath}_optavg.fits' # inverse variance image!!!
         PATH_KRONERR = f'{outpath}_opterr.fits' # inverse variance image!!!
         if IS_COMPRESSED:

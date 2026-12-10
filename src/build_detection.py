@@ -2,7 +2,7 @@ import os, time
 from astropy.io import fits
 import numpy as np
 from scipy.stats import chi
-from scipy.special import gamma, factorial
+from scipy.special import gamma, factorial, comb
 import matplotlib.pyplot as plt
 from astropy.modeling.models import custom_model, Gaussian1D
 from astropy.modeling.fitting import LevMarLSQFitter
@@ -44,8 +44,35 @@ def simple_chi_mean(bands, outname, science_fnames, weight_fnames, is_compressed
         chiout += '.gz'
     fits.PrimaryHDU(data=img.astype(np.float32), header=head).writeto(chiout, overwrite=True)
 
+def z7_opt_weighting(pivots):
+    lya_obs = 1215.67 * (1+7)
+    weights = np.ones_like(pivots)
+    weights[pivots < lya_obs] = 0.
+    return weights
+    
+
 # optimum average, so "noise equalized"
-def noise_equalized(bands, outname, science_fnames, weight_fnames, is_compressed=True, overwrite=False):
+def noise_equalized(bands, outname, science_fnames, weight_fnames, 
+                    weighting='flat', dir_config='None', translate_fname='None',
+                    is_compressed=True, overwrite=False):
+
+    # flat fnu SED weighting (= noise-equalized stack)
+    if weighting == 'flat':
+        hb = np.ones(len(bands), dtype=float)
+
+    else:
+        from webb_tools import get_pivots
+        filter_pwav = get_pivots(bands, dir_config, translate_fname)
+
+        # red fnu SED slope (= "opt" stack)
+        if weighting == 'red':
+            weighting_func = z7_opt_weighting
+        else:
+            raise RuntimeError(f'{weighting} weighting not implemented! Edit code at your own risk...')
+
+        hb = weighting_func(np.array(list(filter_pwav.values())))
+
+    assert len(hb) == len(bands), 'Number of bands and weights are unequal!'
 
     avgout = f'{outname}_optavg.fits'
     errout = f'{outname}_opterr.fits'
@@ -61,8 +88,8 @@ def noise_equalized(bands, outname, science_fnames, weight_fnames, is_compressed
               'Check OVERWRITE param in config if this is not the desired effect.')
         return
 
-    # SUM( X * WHT) / SUM(WHT)
-    print(f'Building noise equalized image from {bands}')
+    # SUM(H * SCI * WHT) / SUM(H^2 * WHT)
+    print(f'Building noise equalized image from {bands} with {weighting} weighting.')
     if np.isscalar(bands):
         bands = [bands,]
     for i, band in enumerate(bands):
@@ -71,19 +98,19 @@ def noise_equalized(bands, outname, science_fnames, weight_fnames, is_compressed
         print(fn_sci)
         print(fn_wht)
         print(f'{i+1}/{len(bands)} ', band, fn_sci.split('/')[-1], fn_wht.split('/')[-1])
+
+        raw_img = fits.getdata(fn_sci)
+        wht = fits.getdata(fn_wht)
+        raw_img = (raw_img) * wht * hb[i]
+        wht = (wht) * hb[i]**2
+
         if i == 0:
             head = fits.getheader(fn_sci, 0)
-            raw_img = fits.getdata(fn_sci)
-            wht = fits.getdata(fn_wht)
-            raw_img = (raw_img) * wht
             top = raw_img
             bot = wht
             del raw_img
             del wht
         else:
-            raw_img = fits.getdata(fn_sci)
-            wht = fits.getdata(fn_wht)
-            raw_img = (raw_img) * wht
             top += raw_img
             bot += wht
             del raw_img
@@ -141,9 +168,43 @@ def p_dist_chi_mean(x, amplitude=1, N=6):
             np.exp(- 0.5 * g) * (g)**(N/2. - 1.)
 
 
-def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', nreg=3, is_compressed=True, 
-                    save_reg=False, save_plots=True, overwrite=False):
-    
+def chi_mean_moments(k, positive_only=False):
+    """Mean and standard deviation of sqrt(sum of k squared per-band S/N) for pure noise (NaN, NaN for k = 0).
+
+    Standard chi-mean: sqrt of a sum of k squared unit normals, a chi distribution with k degrees of freedom.
+    Positive-only: each band's S/N is clipped at 0 first, so a band adds z^2 with probability 1/2 and 0 otherwise;
+    the sum has j ~ Binomial(k, 1/2) squared normals, mean = sum_j C(k, j) / 2^k * chi_mean(j) and
+    E[sum] = k / 2.
+    """
+    k = int(k)
+    if k <= 0:
+        return np.nan, np.nan
+    if not positive_only:
+        mean = float(chi.mean(k))
+        return mean, np.sqrt(k - mean**2)
+    w = comb(k, np.arange(k + 1)) / 2.**k
+    mean = float(sum(w[j] * chi.mean(j) for j in range(1, k + 1)))
+    return mean, np.sqrt(k / 2. - mean**2)
+
+
+@custom_model
+def p_dist_pos_chi_mean(x, amplitude=1, N=6):
+    # noise distribution of the positive-only chi-mean image (continuous part; the pixels where every band is
+    # clipped to 0 sit at x = -mean / std and are left out of the fit)
+    k = int(np.round(np.ravel(N)[0]))
+    mean, sd = chi_mean_moments(k, positive_only=True)
+    s = x * sd + mean
+    w = comb(k, np.arange(k + 1)) / 2.**k
+    return amplitude * sd * sum(w[j] * chi.pdf(s, j) for j in range(1, k + 1))
+
+
+def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', nreg=3, 
+                    positive_only=False, is_compressed=True, save_reg=False, save_plots=True, 
+                    overwrite=False):
+    # positive_only: clip each band's S/N at 0 before squaring, so negative pixels (noise or artifacts) never add
+    # to the detection signal; the image is standardized with the matching noise moments (chi_mean_moments).
+    # The output header records the mode (CHIPOS); an existing image made in the other mode is rebuilt.
+
     plotpath = os.path.join(outpath, 'detection_figures/')
     if save_plots:
         if not os.path.exists(plotpath):
@@ -156,14 +217,19 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', n
         nout +='.gz'
 
     out_files = [chiout, nout]
-    if not overwrite and all(os.path.exists(path) for path in out_files):
-        print('Chi-mean detection image already exists, I will not remake.\n'
+    mode = 'positive-only chi-mean' if positive_only else 'chi-mean'
+    reuse = not overwrite and all(os.path.exists(path) for path in out_files)
+    if reuse and bool(fits.getheader(chiout).get('CHIPOS', False)) != positive_only:
+        print(f'Existing detection image {os.path.basename(chiout)} was not made as a {mode} image: remaking it.')
+        reuse = False
+    if reuse:
+        print(f'{mode.capitalize()} detection image already exists, I will not remake.\n'
               'Check OVERWRITE param in config if this is not the desired effect.')
         img=fits.getdata(chiout)
         n=fits.getdata(nout)
 
     else:
-        print(f'Building chi-mean image from {bands}')
+        print(f'Building {mode} image from {bands}')
 
         # loop through filters
         for i, band in enumerate(bands):
@@ -253,22 +319,31 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', n
 
             # build chi-mean image
             raw_img = fits.getdata(fn_sci)
-            raw_img = (raw_img / rms)**2 
+            wht = fits.getdata(fn_wht)
+            raw_img = raw_img / rms                         # per-band S/N
+            if positive_only:
+                raw_img = np.maximum(raw_img, 0.)           # NaN stays NaN
+            raw_img = raw_img**2
             if i == 0:
                 img = raw_img
-                n = (raw_img != 0).astype(int)
+                n = (wht != 0).astype(int)
             else:
                 img += raw_img
-                n += (raw_img != 0).astype(int)
+                n += (wht != 0).astype(int)
             del raw_img
+            del wht
 
             print(f'{band.upper()} added in {time.time()-tstart:2.2f}s')
 
-        mu = np.zeros_like(img)
+        # standardize with the noise mean and std for the number of covered bands (n counts coverage, not
+        # nonzero S/N: a band clipped to 0 in positive-only mode is still a measurement)
+        img = np.sqrt(img)
         for ni in np.unique(n):
-            mu[n == ni] = chi.stats(df=ni, moments='m')
-        img = ( np.sqrt(img) - mu ) / np.sqrt( n - mu**2 )
+            mean, sd = chi_mean_moments(ni, positive_only)
+            m = n == ni
+            img[m] = (img[m] - mean) / sd
 
+        head['CHIPOS'] = (bool(positive_only), 'chi-mean of max(S/N, 0) per band')
         fits.PrimaryHDU(data=img.astype(np.float32), header=head).writeto(chiout, overwrite=True)
         fits.PrimaryHDU(data=n, header=head).writeto(nout, overwrite=True)
 
@@ -283,12 +358,18 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', n
                     color='blue', histtype='bar', label='data')
         bin_centers = (bin_edges[1:] + bin_edges[:-1])/2.
 
-        # Fit the chi-mean distribution
-        model_dist = p_dist_chi_mean(amplitude=10E5, N=np.max(n))
+        # Fit the noise distribution of the chi-mean (or positive-only chi-mean) image
+        if positive_only:
+            model_dist = p_dist_pos_chi_mean(amplitude=np.sum(hist1) * (bin_edges[1] - bin_edges[0]), N=np.max(n))
+        else:
+            model_dist = p_dist_chi_mean(amplitude=10E5, N=np.max(n))
         model_dist.N.fixed = True
 
         ins_fit = LevMarLSQFitter()
         m_fit = (bin_centers < 0.) & (bin_centers > -2.)
+        if positive_only:  # leave out the spike of all-clipped pixels at x = -mean / std
+            mean, sd = chi_mean_moments(np.max(n), True)
+            m_fit &= np.abs(bin_centers + mean / sd) > 1.5 * (bin_edges[1] - bin_edges[0])
 
         fit_dist = ins_fit(model_dist, bin_centers[m_fit], hist1[m_fit])
 
@@ -304,8 +385,6 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', n
     fn_save = os.path.join(plotpath,'final_noise_regions.png')
     if save_plots:
         fig1.savefig(fn_save)
-
-
 
 
 if __name__ == "__main__":
@@ -328,23 +407,44 @@ if __name__ == "__main__":
         weight_fnames[band] = DETECTION_IMAGES[band].replace(WHT_REPLACE[0], WHT_REPLACE[1]).replace(DIRWHT_REPLACE[0], DIRWHT_REPLACE[1])
 
     if DET_TYPE == 'noise-equal':
+        if 'weighting' not in DETECTION_GROUPS[DET_NICKNAME.split('_')[0]].keys():
+            weighting = 'flat'
+            print(f'WARNING: No weighting provided for {DET_TYPE} detection. '
+                  f'Assuming {weighting}!')
+        else:
+            weighting = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['weighting']
+        from config import TRANSLATE_FNAME
         noise_equalized(bands, os.path.join(outpath, f'{DET_NICKNAME}'),
-                        science_fnames= science_fnames,
-                        weight_fnames= weight_fnames, 
+                        science_fnames=science_fnames,
+                        weight_fnames=weight_fnames,
+                        weighting=weighting,
+                        dir_config=PATH_CONFIG,
+                        translate_fname=TRANSLATE_FNAME,
                         is_compressed=IS_COMPRESSED,
                         overwrite=OVERWRITE)
         
     elif DET_TYPE == 'chi-mean':
         if 'n_regions' not in DETECTION_GROUPS[DET_NICKNAME.split('_')[0]].keys():
             nreg = 2
+            print(f'WARNING: No number of noise regions provided for {DET_TYPE} detection. '
+                  f'Assuming {nreg}!')
         else:
             nreg = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['n_regions']
+
+        if 'positive_only' not in DETECTION_GROUPS[DET_NICKNAME.split('_')[0]].keys():
+            positive_only = True
+            print(f'WARNING: No positive_only check for {DET_TYPE} detection. '
+                  f'Assuming False!')
+        else:
+            positive_only = bool(DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['positive_only'])
+
         scaled_chi_mean(bands, os.path.join(outpath, f'{DET_NICKNAME}'),
-                        science_fnames= science_fnames,
-                        weight_fnames= weight_fnames,
-                        nreg= nreg, outpath= outpath,
+                        science_fnames=science_fnames,
+                        weight_fnames=weight_fnames,
+                        nreg=nreg, outpath=outpath,
                         is_compressed=IS_COMPRESSED,
-                        overwrite=OVERWRITE)
+                        overwrite=OVERWRITE,
+                        positive_only=positive_only)
 
     else:
-        sys.exit('Other detecton choices are deprecated! Edit code at your own risk...')
+        sys.exit('Other detection choices are deprecated! Edit code at your own risk...')

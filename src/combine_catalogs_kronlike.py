@@ -483,41 +483,9 @@ elif APPLY_MWDUST == 'VAR':
 
 # Perform a MW correction (add new columns to the master)
 if APPLY_MWDUST is not None:
-    from eazy.filters import FilterFile
-    from eazy.param import TranslateFile
-    # Symlink templates & filters from the eazy-code repository
-    import eazy
-    from eazy.utils import path_to_eazy_data
-    envpath = os.getenv('EAZYCODE')
-    if envpath is None:
-        envpath = os.path.join(path_to_eazy_data(), 'eazy-photoz')
-    print('EAZYCODE = '+envpath)
-    try:
-        eazy.symlink_eazy_inputs()
-    except:
-        Warning('Could not add symlinks...might be OK.')
-
-    try:
-        tr = TranslateFile(os.path.join(PATH_CONFIG, TRANSLATE_FNAME))
-    except:
-        print(f'WARNING: Cannot load config translate file ({TRANSLATE_FNAME}). Using default!')
-        from webb_tools import PIVOT_TRANSLATE
-        tr = TranslateFile(PIVOT_TRANSLATE)
-    res = FilterFile()
-    
-    filter_pwav = OrderedDict()
-    print('Building directory of pivot wavelengths')
-    for filter in FILTERS:
-        filter_pwav[filter] = np.nan # ensures the order: atten_factor below is matched to FILTERS by position
-        for tryfilt in tr.trans:
-            if 'F' not in tr.trans[tryfilt]:
-                continue
-            if tryfilt.endswith(filter):
-                num = int(tr.trans[tryfilt][1:])
-                filter_pwav[filter] = res[num].pivot
-                print(filter, tryfilt, filter_pwav[filter])
-                break
-
+    from webb_tools import get_pivots
+    filter_pwav = get_pivots(FILTERS, dir_config=PATH_CONFIG, 
+                             translate_fname=TRANSLATE_FNAME)
     atten_mag = extinction.fm07(np.array(list(filter_pwav.values())), Av) # atten_mag in magnitudes from Fitzpatrick + Massa 2007
     atten_factor = 10** (-0.4 * atten_mag) # corresponds in order to FILTERS
     for i, filter in enumerate(FILTERS):

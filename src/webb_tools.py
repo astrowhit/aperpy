@@ -431,7 +431,8 @@ def new_workingspace(version, path='.'):
         os.mkdir(os.path.join(path, f'{version}/{dirname}'))
 
 def reuse_images(version_old, version_new, path_old, path_new=None,
-                 raw=True, output=True, star_masks=False, det=True, kron=True):
+                 raw=True, output=True, star_masks=False, psfs=True,
+                 det=True, kron=True):
     """
     Symlink existing images from one version to another to save storage space between versions when images wouldn't otherwise change.
 
@@ -443,6 +444,7 @@ def reuse_images(version_old, version_new, path_old, path_new=None,
         raw: if True, symlink all images in version_old/external
         output: if True, symlink all images in version_old/output
         star_masks: if True, symlink all auto star masks in version_old/output/star_masks
+        psfs: if True, symlink all PSF *directories* in version_old/intermediate
         det: if True, symlink all detection images in version_old/catalogs/{DET_NAME} for all DET_NAME
         kron: if True, symlink all KRON images in version_old/catalogs/{DET_NAME}/{KERNEL} for all DET_NAME
     Raises:
@@ -463,9 +465,12 @@ def reuse_images(version_old, version_new, path_old, path_new=None,
 
     if raw:
         images = glob.glob(os.path.join(trypath_old, 'external/*.fits*'))
+        # also grab WCS tables if they exist
+        images += glob.glob(os.path.join(trypath_old, 'external/*.csv'))
         for image in images:
-            if not os.path.exists(image):
-                os.symlink(image, image.replace(trypath_old, trypath_new))
+            image_new = image.replace(trypath_old, trypath_new)
+            if not os.path.exists(image_new):
+                os.symlink(image, image_new)
 
     if output:
         images = glob.glob(os.path.join(trypath_old, 'output/*.fits*'))
@@ -473,15 +478,24 @@ def reuse_images(version_old, version_new, path_old, path_new=None,
             # don't symlink the gaia table if not symlinking star_masks too
             if 'gaia' in image and not star_masks: 
                 continue
-            if not os.path.exists(image):
-                os.symlink(image, image.replace(trypath_old, trypath_new))
+            image_new = image.replace(trypath_old, trypath_new)
+            if not os.path.exists(image_new):
+                os.symlink(image, image_new)
 
     if star_masks:
         os.makedirs(os.path.join(trypath_new, 'output/star_masks/'), exist_ok=True)
         images = glob.glob(os.path.join(trypath_old, 'output/star_masks/*'))
         for image in images:
-            if not os.path.exists(image):
-                os.symlink(image, image.replace(trypath_old, trypath_new))
+            image_new = image.replace(trypath_old, trypath_new)
+            if not os.path.exists(image_new):
+                os.symlink(image, image_new)
+
+    if psfs:
+        dirs_old = glob.glob(os.path.join(trypath_old, 'intermediate/*'))
+        for dir_old in dirs_old:
+            dir_new = dir_old.replace(trypath_old, trypath_new)
+            if not os.path.exists(dir_new):
+                os.symlink(dir_old, dir_new)
 
     if det or kron:
         det_paths_old = glob.glob(os.path.join(trypath_old, 'catalogs/*/'))
@@ -489,10 +503,11 @@ def reuse_images(version_old, version_new, path_old, path_new=None,
             det_path_new = det_path_old.replace(trypath_old, trypath_new)
             os.makedirs(det_path_new, exist_ok=True)
             if det:
-                images = glob.glob(os.path.join(det_path_old, '*.fits*'))
+                images = glob.glob(os.path.join(det_path_old, '*.fitse*'))
                 for image in images:
-                    if not os.path.exists(image):
-                        os.symlink(image, image.replace(det_path_old, det_path_new))
+                    image_new = image.replace(det_path_old, det_path_new)
+                    if not os.path.exists(image_new):
+                        os.symlink(image, image_new)
 
             if kron:
                 FILTER_TOKEN = re.compile(r"^f\d{3,4}[a-z]{1,2}\d?$", re.IGNORECASE)
@@ -505,11 +520,10 @@ def reuse_images(version_old, version_new, path_old, path_new=None,
                     kernel = os.path.basename(kron_path_old)
                     images = glob.glob(os.path.join(kron_path_old, f'*_KRON_K{kernel}*.fits*'))
                     for image in images:
-                        if not os.path.exists(image):
-                            os.symlink(image, image.replace(kron_path_old, kron_path_new))
+                        image_new = image.replace(kron_path_old, kron_path_new)
+                        if not os.path.exists(image_new):
+                            os.symlink(image, image_new)
     
-
-
 from photutils.aperture import aperture_photometry, CircularAperture
 def measure_cog(sci_cutout, pos):
     # make COG by apertures
@@ -520,6 +534,56 @@ def measure_cog(sci_cutout, pos):
 
     return radii, cog
 
+
+def get_pivots(filters, dir_config='None', translate_fname='None'):
+    # allow it to run if a single filter is given as a str
+    filters = filters if isinstance(filters, (list, tuple, np.ndarray)) else [filters]
+
+    from eazy.filters import FilterFile
+    from eazy.param import TranslateFile
+    # Symlink templates & filters from the eazy-code repository
+    import eazy
+    from eazy.utils import path_to_eazy_data
+    envpath = os.getenv('EAZYCODE')
+    if envpath is None:
+        envpath = os.path.join(path_to_eazy_data(), 'eazy-photoz')
+    print('EAZYCODE = '+envpath)
+    try:
+        eazy.symlink_eazy_inputs()
+    except:
+        Warning('Could not add symlinks...might be OK.')
+
+    try:
+        tr = TranslateFile(os.path.join(dir_config, translate_fname))
+    except:
+        if dir_config == 'None' or translate_fname == 'None':
+            msg = 'no path provided'
+        else:
+            msg = f'{os.path.join(dir_config, translate_fname)}'
+
+        print(f'WARNING: Cannot load config translate file ({msg}). '
+              'Using default!')
+        tr = TranslateFile(PIVOT_TRANSLATE)
+    res = FilterFile()
+    
+    filter_pwav = OrderedDict()
+    print('Building directory of pivot wavelengths')
+    for filter in filters:
+        filter_pwav[filter] = np.nan # ensures the order: atten_factor below is matched to FILTERS by position
+        for tryfilt in tr.trans:
+            if 'F' not in tr.trans[tryfilt]:
+                continue
+            if tryfilt.endswith(filter):
+                num = int(tr.trans[tryfilt][1:])
+                filter_pwav[filter] = res[num].pivot
+                print(filter, tryfilt, filter_pwav[filter])
+                break
+
+    if any(np.isnan(list(filter_pwav.values()))):
+        print(f'WARNING: {sum(np.isnan(list(filter_pwav.values())))} filters have missing pivot wavelengths '
+              f'({filters[np.isnan(list(filter_pwav.values()))]})!')
+        
+    return filter_pwav
 
 def get_ee(filt, dir_config=None):
     IMPORT_NAMES = ("SW_FILTERS", "LW_FILTERS", "FILTERS_WFC", "FILTERS_ACS", "FILTERS_UVIS",
@@ -1001,6 +1065,9 @@ def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=Non
     plot : bool, optional
         Plotting switch, by default False
     """
+
+    # allow it to run if a single thresh is given
+    thresh = thresh if isinstance(thresh, (list, tuple, np.ndarray)) else [thresh]
 
     if verbose > 0: print('catalog_tools.crossmatch :: Beginning catalog crossmatch.')
 
