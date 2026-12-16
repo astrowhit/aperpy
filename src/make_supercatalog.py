@@ -90,7 +90,7 @@ if __name__ == '__main__':
 
             width = 2* kr * obj['a_image'] * pixel_scale / 3600. * u.deg
             height = 2* kr * obj['b_image'] * pixel_scale / 3600. * u.deg
-            angle = np.rad2deg(obj['theta_J2000']) * u.deg
+            angle = obj['theta_J2000'] * u.deg
             regs.append(CircleSkyRegion(coord, obj['use_aper']/2.*u.arcsec))
             regs.append(EllipseSkyRegion(coord, width, height, angle, meta={'text':objid}))
 
@@ -118,7 +118,7 @@ if __name__ == '__main__':
 
             width = 2* kr * obj['a_image'] * pixel_scale / 3600. * u.deg
             height = 2* kr * obj['b_image'] * pixel_scale / 3600. * u.deg
-            angle = np.rad2deg(obj['theta_J2000']) * u.deg
+            angle = obj['theta_J2000'] * u.deg
             # regs.append(CircleSkyRegion(coord, obj['use_aper']/2.*u.arcsec))
             regs.append(EllipseSkyRegion(coord, width, height, angle, meta={'text':objid}))
 

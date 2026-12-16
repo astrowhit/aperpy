@@ -521,9 +521,11 @@ if __name__ == "__main__":
             smooth_kernel = None
             print(f'WARNING: No pre-smoothing check for {DET_TYPE} detection. '
                   f'Assuming None!')
-        else:
+        elif DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['smooth']:
             from config import DETECTION_PARAMS
             smooth_kernel = detection_kernel(DETECTION_PARAMS)
+        else:
+            smooth_kernel = None
 
         scaled_chi_mean(bands, os.path.join(outpath, f'{DET_NICKNAME}'),
                         science_fnames=science_fnames,

@@ -770,7 +770,9 @@ if PS_WEBB_USE or PS_HST_USE or BP_USE:
 # user supplied bad objects
 if BADOBJECT_USE:
     SEL_BADOBJECT = np.zeros(len(maincat), dtype=bool)
-    id_badobjects = np.load(PATH_BADOBJECT, allow_pickle=True).getitem()
+    id_badobjects = np.load(PATH_BADOBJECT, allow_pickle=True)
+    if id_badobjects.ndim == 0 and id_badobjects.dtype == object: # np.save of a set
+        id_badobjects = list(id_badobjects.item())
     SEL_BADOBJECT = np.isin(maincat['ID'], id_badobjects)
     print(f'Flagged {np.sum(SEL_BADOBJECT)} objects as bad based on user-supplied ID')
     print(f'   based on file {PATH_BADOBJECT}')
