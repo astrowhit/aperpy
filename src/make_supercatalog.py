@@ -22,6 +22,7 @@ if __name__ == '__main__':
 
     DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
     FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
+    from catalog_meta import read_table   # Table.read that keeps the header cards' comments
 
 
     # First determine which set of photometry that object is going to get.
@@ -36,7 +37,7 @@ if __name__ == '__main__':
     # already, blended things have f_XXX set to color apertures and tot_corr = 1!
     for aper in np.sort(PHOT_APER):
         straper = f'{aper:2.2f}'.replace('.', '')
-        RELEASE = Table.read(os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_D{straper}_CATALOG.fits"))
+        RELEASE = read_table(os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_D{straper}_CATALOG.fits"))
         if KRON_MASKBLENDS:
             is_blended = RELEASE['flag_kron'] != 0 # blended, or some other detection issue. Don't trust it.
         else:
@@ -195,7 +196,7 @@ if __name__ == '__main__':
             abckron_totcor.run_from_config(PATH_CONFIG, DET_NICKNAME, KERNEL)
 
         del RELEASE
-        RELEASE = Table.read(PATH_ABCKRON)
+        RELEASE = read_table(PATH_ABCKRON)
 
         if getattr(config, 'ABCKRON_APPLY', 'none') != 'none':
 
@@ -238,7 +239,7 @@ if __name__ == '__main__':
         paths = [os.path.join(FULLDIR_CATALOGS, f"{tag}_D" + f"{aper:2.2f}".replace('.', '') + "_CATALOG.fits")
                  for aper in PHOT_APER] + [PATH_SUPER]
         for path in paths if FILTERS_WFC else []:
-            CATALOG = Table.read(path)
+            CATALOG = read_table(path)
             if CATALOG.meta.get('WFCCORR', False):        # already corrected (e.g. a rerun of this script)
                 continue
             for filt in FILTERS_WFC:
@@ -252,6 +253,6 @@ if __name__ == '__main__':
                 CATALOG[f'f_{filt}'][pos] *= fac
                 CATALOG[f'e_{filt}'][pos] *= fac
 
-            CATALOG.meta['WFCCORR'] = (True, 'WFC3/IR count-rate nonlinearity correction applied')
+            CATALOG.meta['WFCCORR'] = (True, 'WFC3/IR count-rate nonlinearity corrected')
             CATALOG.write(path, overwrite=True, serialize_method='data_mask')
             del CATALOG

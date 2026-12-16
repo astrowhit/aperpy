@@ -30,7 +30,8 @@ PHOT_EMPTYAPER_SEED = getattr(config, 'PHOT_EMPTYAPER_SEED', 1)
 DET_NICKNAME = sys.argv[2]
 KERNEL = sys.argv[3]
 
-DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
+DET_GROUP = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]
+DET_TYPE = DET_GROUP['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
 os.makedirs(os.path.join(FULLDIR_CATALOGS, 'figures/'), exist_ok=True)
 
@@ -101,6 +102,8 @@ def detection_fingerprint():
         else XCAT_FILENAMES_MAIN
     settings = {'DETECTION_PARAMS': DETECTION_PARAMS, 'ID_FLOOR': ID_FLOOR, 'FLAG_CLEANED': FLAG_CLEANED,
                 'GROW_SEGMAP': GROW_SEGMAP, 'XCAT_FILENAMES_MAIN': xcat}
+    if 'smooth_fact' in DET_GROUP:
+        settings['smooth_fact'] = DET_GROUP['smooth_fact']
     if xcat is not None:
         settings.update(XCAT_NAME_MAIN=XCAT_NAME_MAIN, XCAT_RAD_MAIN=XCAT_RAD_MAIN)
     settings['files'] = {f: [os.path.getsize(f), os.path.getmtime(f)]
@@ -137,21 +140,34 @@ else:
     from build_detection import detection_kernel, kernel_tag
     kernel = detection_kernel(DETECTION_PARAMS)  # the same kernel build_detection.py smooths with ('smooth': True)
     smoothed = dethead.get('CHISMTH', 'none')
+
     if smoothed != 'none':
         # a chi-mean image built from per-band S/N images already smoothed with this kernel: no second filtering
         if smoothed != kernel_tag(kernel):
             raise RuntimeError(f'{os.path.basename(PATH_DETSCI)} was smoothed with kernel {smoothed}, but '\
                                f'DETECTION_PARAMS now gives {kernel_tag(kernel)}: rerun build_detection.py')
+        if not DET_GROUP.get('smooth', False):
+            raise RuntimeError(f'{os.path.basename(PATH_DETSCI)} was smoothed with kernel {smoothed}, but '\
+                               f"DETECTION_GROUPS[{DET_NICKNAME.split('_')[0]}] now gives smooth=False: "\
+                                'rerun build_detection.py')
         print(f'Detection image was smoothed band by band with the detection kernel ({smoothed}): '
               'sep.extract will not filter it again.')
-        
-        # correction = np.sum(kernel) / np.sqrt(np.sum(kernel**2))
-        # print(f'DET_THRESH changed from  {DETECTION_PARAMS["thresh"]:.1f} --> '
-        #       f'{DETECTION_PARAMS["thresh"]*correction:.1f} '
-        #       'due to SEP treatment of pre-filtered images')
-        # DETECTION_PARAMS['thresh'] *= correction
+
+        correction = DET_GROUP.get('smooth_fact', None)
+        if correction is None:
+            print('No smoothing factor provided, using sum(K)/np.sqrt(sum(K**2)).')
+            correction = np.sum(kernel) / np.sqrt(np.sum(kernel**2))
+
+        print(f'DET_THRESH changed from  {DETECTION_PARAMS["thresh"]:.1f} --> '
+              f'{DETECTION_PARAMS["thresh"]*correction:.1f} (smooth_fact={correction:.1f}) '
+              'to account for pre-smoothing!')
+        DETECTION_PARAMS['thresh'] *= correction
 
         kernel = None
+
+    elif DET_TYPE == 'chi-mean' and DET_GROUP.get('smooth', False):
+        raise RuntimeError(f'{os.path.basename(PATH_DETSCI)} is not smoothed, but DETECTION_GROUPS'
+                           f"[{DET_NICKNAME.split('_')[0]}] has smooth=True: rerun build_detection.py")
 
     sep.set_extract_pixstack(10000000) # big image...
     sep.set_sub_object_limit(10000)

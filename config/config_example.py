@@ -130,7 +130,13 @@ DETECTION_GROUPS['WEBB']['method'] = 'noise-equal'
 # DETECTION_GROUPS['ACS+WEBB']['method'] = 'chi-mean'
 # DETECTION_GROUPS['ACS+WEBB']['n_regions'] = 3
 # DETECTION_GROUPS['ACS+WEBB']['positive_only'] = True
+# pre-smoothing the detection image requires a higher thresh than smooth=False (i.e., thresh * smooth_fact)
+# typically, this thresh is increased by a factor of `sum(k)/np.sqrt(sum(k**2))` where k is the detection kernel,
+# though this factor can change depending on the noise properties of your detection image
 # DETECTION_GROUPS['ACS+WEBB']['smooth'] = True
+# smooth_fact=5.28 is typical for a kernel with fwhm=3.5,
+# if smooth_fact is None or is not provided, default to `sum(k)/np.sqrt(sum(k**2))`
+# DETECTION_GROUPS['ACS+WEBB']['smooth_fact'] = None 
 
 # DETECTION_GROUPS['LW']['filters'] = ('f277w', 'f356w', 'f444w')
 # DETECTION_GROUPS['LW']['method'] = 'noise-equal'
@@ -154,8 +160,10 @@ KRON_OVERLAP_FRAC = 0.05
 ### ABC-KRON TOTAL-FLUX CORRECTION (optional; src/abckron_totcor.py, https://github.com/ivolabbe/abckron)
 USE_ABCKRON = True # after make_supercatalog.py, write <SUPER catalog>_abckron.fits with tot_cor_abc
 ABCKRON_APPLY = 'rescale' # 'none': only add tot_cor_abc; 'rescale': f_X, e_X <- f_X, e_X / tot_cor * tot_cor_abc
-ABCKRON_N_INJECT = 400000 # number of injected sources used to create ABC-Kron model
+ABCKRON_N_INJECT = 400000 # number of injected sources used to create ABC-Kron model (default 96000)
 ABCKRON_MODEL = None # calibrated ABC-Kron model (JSON); None: calibrate the field first (cached)
+ABCKRON_WORKERS = 8 # ABC-Kron's injection processes (default 8)
+ABCKRON_KEEP_UNCOMPRESSED = False # keep the uncompressed copies between runs (default False)
 
 DETECTION_NICKNAMES = []
 for nickname in DETECTION_GROUPS:

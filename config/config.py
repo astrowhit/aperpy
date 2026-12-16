@@ -108,13 +108,26 @@ FILTERS = [filt.lower() for filt in FILTERS]
 WFC_CORR = True # correction for count-rate non-linearity in WFC3 IR data
 
 ### DETECTION COADD # use '-' in nicknames, NOT '_'
-DETECTION_GROUPS = {'LW':{}}
+DETECTION_GROUPS = {'LW':{}, 'WEBB':{}}
 DETECTION_GROUPS['LW']['filters'] = ('f277w', 'f356w', 'f444w')
 DETECTION_GROUPS['LW']['method'] = 'noise-equal'
+
+DETECTION_GROUPS['WEBB']['filters'] = tuple(FILTERS)
+DETECTION_GROUPS['WEBB']['method'] = 'chi-mean'
+DETECTION_GROUPS['WEBB']['n_regions'] = 3
+DETECTION_GROUPS['WEBB']['positive_only'] = True
+# pre-smoothing the detection image requires a higher thresh than smooth=False (i.e., thresh * smooth_fact)
+# typically, this thresh is increased by a factor of `sum(k)/np.sqrt(sum(k**2))` where k is the detection kernel,
+# though this factor can change depending on the noise properties of your detection image
+DETECTION_GROUPS['WEBB']['smooth'] = True
+# smooth_fact=5.28 is typical for a kernel with fwhm=3.5,
+# if smooth_fact is None or is not provided, default to `sum(k)/np.sqrt(sum(k**2))`
+DETECTION_GROUPS['WEBB']['smooth_fact'] = None 
 
 USE_COMBINED_KRON_IMAGE = True   # uses a REF_BAND PSF-matched NE image for kron radius/flux + flux radius
 KRON_COMBINED_BANDS = {}
 KRON_COMBINED_BANDS['LW'] = ('f277w', 'f356w', 'f444w')
+KRON_COMBINED_BANDS['WEBB'] = tuple(FILTERS)
 KRON_ZPT = 28.9 # I hope it's the same as all of your combined mosaics!
 KRON_MASKBLENDS = True # if True, mask large Kron radii for blended sources 
 KRON_SUBAPER_MAX = 2.0 # aperture to substitute for sources with unreliable Kron when color aper is 1.4"
@@ -129,9 +142,10 @@ KRON_OVERLAP_FRAC = None
 ### ABC-KRON TOTAL-FLUX CORRECTION (optional; src/abckron_totcor.py, https://github.com/ivolabbe/abckron)
 USE_ABCKRON = False # after make_supercatalog.py, write <SUPER catalog>_abckron.fits with tot_cor_abc
 ABCKRON_APPLY = 'none' # 'none': only add tot_cor_abc; 'rescale': f_X, e_X <- f_X, e_X / tot_cor * tot_cor_abc
-ABCKRON_N_INJECT = 90000 # number of injected sources used to create ABC-Kron model
+ABCKRON_N_INJECT = 96000 # number of injected sources used to create ABC-Kron model (default 96000)
 ABCKRON_MODEL = None # calibrated ABC-Kron model (JSON); None: calibrate the field first (cached)
-
+ABCKRON_WORKERS = 8 # ABC-Kron's injection processes (default 8)
+ABCKRON_KEEP_UNCOMPRESSED = False # keep the uncompressed copies between runs (default False)
 
 DETECTION_NICKNAMES = []
 for nickname in DETECTION_GROUPS:
@@ -154,7 +168,9 @@ ID_FLOOR = 0 # value to add to all IDs
 ### CROSSMATCH to old ID versions
 # set path to None to ignore
 XCAT_FILENAMES_MAIN = None 
-# or e.g., XCAT_FILENAMES_MAIN = {'LW': 'path/to/previous/LW/catalog/version.fits'}
+# or e.g., 
+# XCAT_FILENAMES_MAIN = {'LW': 'path/to/previous/LW/catalog/version.fits',
+#                        'WEBB': 'path/to/previous/WEBB/catalog/version.fits'}
 XCAT_NAME_MAIN = 'id' # column to include, name to use
 XCAT_RAD_MAIN = 0.08
 
@@ -347,7 +363,7 @@ FILTERS_TO_SKIP = []
 BP_USE = True
 BP_FLUXRATIO = (0.7, 0.32)
 BP_FLUXRATIO_RANGE = (0, 1.1)
-BP_FILT = {'LW':'f444w'}
+BP_FILT = {'LW':'f444w', 'WEBB':'f444w'}
 BP_MAGLIMIT = 26.
 BP_APERSIZE = 0.7
 

@@ -51,19 +51,26 @@ catalog unless --no-report is given.
 Two ways to use it:
 
     1. On an existing catalog: run this script (below) with --apply none (only the columns), rescale or aper.
-    2. In the pipeline: set USE_ABCKRON = True in the config (with ABCKRON_APPLY and ABCKRON_MODEL);
+    2. In the pipeline: set USE_ABCKRON = True in the config (with ABCKRON_APPLY, ABCKRON_MODEL and, optionally,
+       ABCKRON_N_INJECT, ABCKRON_WORKERS and ABCKRON_KEEP_UNCOMPRESSED);
        make_supercatalog.py then calls run_from_config() after writing the SUPER catalog. Nothing else changes.
 
 Usage:
     python abckron_totcor.py DIR_CONFIG DET_NICKNAME KERNEL [--abckron-model MODEL.json] [--apply {none,rescale,aper}]
         [--catalog CAT.fits] [--out OUT.fits] [--no-report] [--workers 8] [--check-band f444w] [--force]
         [--abckron-config CFG.toml [--abckron-local LOCAL.toml]]   # a hand-made ABC-Kron config instead
+        [--keep-uncompressed]
+
+Gzipped KRON and detection images are copied uncompressed into <catalog dir>/abckron/inputs/ for ABC-Kron's
+memory-mapped reads (see abckron_inputs.py) and deleted when the step has finished, unless --keep-uncompressed
+(ABCKRON_KEEP_UNCOMPRESSED = True) is given; after a failure they are kept, and the next run reuses them.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -351,15 +358,22 @@ def on_valid_pixels(catalog: Table, valid_path: Path) -> np.ndarray | None:
 def run_from_config(dir_config: str | Path, det_nickname: str, kernel: str) -> None:
     """Pipeline hook, called by make_supercatalog.py when the config sets USE_ABCKRON = True.
 
-    Reads ABCKRON_APPLY ('none', 'rescale' or 'aper'; default 'none') and ABCKRON_MODEL (a calibrated model, or None
-    to calibrate the field) from the config and runs the step on the SUPER catalog just written.
+    Reads ABCKRON_APPLY ('none', 'rescale' or 'aper'; default 'none'), ABCKRON_MODEL (a calibrated model, or None
+    to calibrate the field), ABCKRON_N_INJECT (realistic injections; default 96000), ABCKRON_WORKERS (injection
+    processes; default 8) and ABCKRON_KEEP_UNCOMPRESSED (keep the uncompressed image copies; default False) from the
+    config and runs the step on the SUPER catalog just written. ABC-Kron counts the number of workers as part of its
+    configuration, so a change of ABCKRON_WORKERS (like one of ABCKRON_N_INJECT) recalibrates the field.
     """
     import config
 
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    argv = [str(dir_config), det_nickname, kernel, "--apply", getattr(config, "ABCKRON_APPLY", "none"),
-            "--inject", str(int(getattr(config, "ABCKRON_N_INJECT", 96000)))]
+    argv = [str(dir_config), det_nickname, kernel, 
+            "--apply", getattr(config, "ABCKRON_APPLY", "none"),
+            "--inject", str(int(getattr(config, "ABCKRON_N_INJECT", 96000))),
+            "--workers", str(int(getattr(config, "ABCKRON_WORKERS", 8)))]
+    if getattr(config, "ABCKRON_KEEP_UNCOMPRESSED", False):
+        argv += ["--keep-uncompressed"]
     if getattr(config, "ABCKRON_MODEL", None):
         argv += ["--abckron-model", str(config.ABCKRON_MODEL)]
     main(argv)
@@ -378,7 +392,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--abckron-local", type=Path, default=None, help="machine-local paths for --abckron-config")
     ap.add_argument("--apply", choices=("none", "rescale", "aper"), default="none")
     ap.add_argument("--inject", type=int, default=96000,
-                    help="number of sources injected to make ABC-Kron model")
+                    help="number of sources injected to make ABC-Kron model (part of ABC-Kron's config: a change recalibrates)")
     ap.add_argument("--aper-template", default="faper_{band}", help="aperture flux columns for --apply aper")
     ap.add_argument("--aper-err-template", default="eaper_{band}", help="aperture error columns for --apply aper")
     ap.add_argument("--kron-aper-column", default="faper_KRON",
@@ -386,7 +400,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--kron-aper-err-column", default="eaper_KRON", help="its error (for the S/N of the check)")
     ap.add_argument("--check-band", default="f444w", help="band of the catalog-kind check (a)")
     ap.add_argument("--force", action="store_true", help="write the catalog even when a sanity check fails")
-    ap.add_argument("--workers", type=int, default=8, help="injection processes for the calibration")
+    ap.add_argument("--workers", type=int, default=8,
+                    help="injection processes for the calibration (part of ABC-Kron's config: a change recalibrates)")
+    ap.add_argument("--keep-uncompressed", action="store_true",
+                    help="keep the uncompressed copies of gzipped images in <catalog dir>/abckron/inputs/ afterwards")
     ap.add_argument("--out", type=Path, default=None,
                     help=("output catalog (default: CATALOG with '_kron' removed and '_abckron' appended, "
                          "e.g. X_SUPER_CATALOG_kron.fits -> X_SUPER_CATALOG_abckron.fits)"))
@@ -396,6 +413,14 @@ def main(argv: list[str] | None = None) -> None:
 
     import abckron
     from abckron.config import load_config
+
+    matmul = ("invalid value", "divide by zero", "overflow")
+    for m in matmul:
+        warnings.filterwarnings("ignore", message=f"{m} encountered in matmul", category=RuntimeWarning,
+                                module="abckron.inject.render")
+    os.environ["PYTHONWARNINGS"] = ",".join([*filter(None, [os.environ.get("PYTHONWARNINGS")]),
+                                             *(f"ignore:{m} encountered in matmul:RuntimeWarning:abckron.inject.render"
+                                               for m in matmul)])
 
     import abckron_inputs
 
@@ -419,7 +444,10 @@ def main(argv: list[str] | None = None) -> None:
     keep = ("det_id", "cat_id", "cat_match_dist", "x", "y", "selected", *apcols)
     report_dir = None if args.no_report else out.with_name(out.stem + "_report")
     totals = abckron.catalog_totals(cfg, model, keep=keep, report_dir=report_dir)
-    catalog = Table.read(products.catalog)
+    if args.abckron_config is None and not args.keep_uncompressed:
+        abckron_inputs.remove_uncompressed(work_dir / "inputs")    # ABC-Kron is done with the images
+    from catalog_meta import _fit_comment, read_table
+    catalog = read_table(products.catalog)                 # with the header comments, which the output keeps
     source_fingerprint = catalog_fingerprint(catalog)     # of the input, before any column is added or changed
     tc, tc_err, flag, check = abckron_totcor(catalog, totals, apcols, tuple(cfg.photometry.aperture_diameters_arcsec),
                                              abc_flux_unit(cfg.field.zeropoint_ab), args.kron_aper_column)
@@ -455,13 +483,14 @@ def main(argv: list[str] | None = None) -> None:
     if failed and args.apply != "none" and not args.force:
         raise SystemExit(f"--apply {args.apply}: checks failed ({', '.join(failed)}); nothing written. Inspect the "
                          "log, then rerun with --force to write anyway")
-    catalog.meta.update({"TOTCOR": "abckron" if args.apply != "none" else "aperpy", 
-                         "ABCKAPP": args.apply,
-                         "ABCKSRC": source_fingerprint,
-                         "ABCKVER": abckron.__version__, 
-                         "ABCKMOD": Path(model).name,
-                         "ABCKDEN": args.kron_aper_column,
-                         "ABCKCHK": ("failed: " + ",".join(failed)) if failed else "ok"})
+    cards = {"TOTCOR": ("abckron" if args.apply != "none" else "aperpy", "total correction in f_X: abckron or aperpy"),
+             "ABCKAPP": (args.apply, "how tot_cor_abc was applied (--apply)"),
+             "ABCKSRC": (source_fingerprint, "column fingerprint of the corrected catalog"),
+             "ABCKVER": (abckron.__version__, "ABC-Kron version"),
+             "ABCKMOD": (Path(model).name, "ABC-Kron calibrated model"),
+             "ABCKDEN": (args.kron_aper_column, "denominator of tot_cor_abc"),
+             "ABCKCHK": (("failed: " + ",".join(failed)) if failed else "ok", "ABC-Kron sanity checks")}
+    catalog.meta.update({k: (v, _fit_comment(k, v, c)) for k, (v, c) in cards.items()})
     catalog.write(out, overwrite=True)
     has = np.isfinite(tc)
     nbit = {b: int(((flag & b) > 0).sum()) for b in (FLAG_NO_TOTAL, FLAG_SPARSE, FLAG_DEPTH, FLAG_NO_ABC_APER)}

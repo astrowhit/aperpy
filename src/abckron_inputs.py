@@ -21,13 +21,24 @@ and the SUPER catalog: pixel scale, zero point, aperture diameters, Kron paramet
 the point-source floors 1/EE (from the catalog's use_circle rows), the image size (sky blocks) and the 5-sigma
 point-source depth (upper magnitude of the realistic injections).
 
+ABC-Kron's injection workers memory-map the KRON and detection images and read one stamp per injection. A gzipped
+(.fits.gz) image cannot be memory-mapped, so each worker would decompress all four into memory (tens of GB each for a
+full mosaic). When aperpy's products are gzipped, `prepare` therefore writes uncompressed copies of kron, kron_err,
+detect_sci and detect_err into the ABC-Kron inputs directory (UNCOMPRESSED names; the originals are not touched), and
+the ABC-Kron config always refers to those copies. `remove_uncompressed` deletes them after the step; a copy is
+rewritten only when its original changed.
+
 Without a given model the field is calibrated with `abckron run-all` up to calibrate (calibration injections only),
 and the model is reused by later runs with the same config.
 """
 from __future__ import annotations
 
+import dataclasses
+import gzip
 import json
 import logging
+import os
+import shutil
 import tomllib
 from dataclasses import dataclass
 from importlib import resources
@@ -48,6 +59,9 @@ BLOCK_PIX = 1500                # [inject] block_pix of the template; at most a 
 NJY_ZEROPOINT_AB = 31.4
 CALIBRATION_SKIPS = ("inject_G_val", "inject_R_val", "validate", "apply", "report")
 WRITTEN = {"valid": "valid_pixels.fits", "psf_native": "native_effective_psf.fits", "psf_matched": "matched_psf.fits"}
+# uncompressed copies of gzipped aperpy products, memory-mapped by ABC-Kron (fixed names: the config does not change)
+UNCOMPRESSED = {"kron": "kron.fits", "kron_err": "kron_err.fits", "detect_sci": "detect_sci.fits",
+                "detect_err": "detect_err.fits"}
 
 
 @dataclass(frozen=True)
@@ -119,6 +133,63 @@ def aperpy_products(conf: Any, det_nickname: str, kernel: str, catalog: Path | N
     if missing:
         raise FileNotFoundError("aperpy products missing for ABC-Kron:\n  " + "\n  ".join(missing))
     return p
+
+
+def _uncompressed_bytes(path: Path) -> int:
+    """Size of a FITS file's primary HDU once uncompressed: header and data in 2880-byte blocks."""
+    h = fits.getheader(path)
+    n = abs(int(h["BITPIX"])) // 8 * int(np.prod([int(h[f"NAXIS{i}"]) for i in range(1, int(h["NAXIS"]) + 1)]))
+    return 2880 * (-(-len(h.tostring()) // 2880) - (-n // 2880))
+
+
+def _copy_current(src: Path, dst: Path) -> bool:
+    """dst is a finished copy of the current src: it exists and has src's modification time (within 2 s, the
+    resolution of some external-drive file systems)."""
+    return dst.is_file() and abs(dst.stat().st_mtime - src.stat().st_mtime) < 2.0
+
+
+def uncompressed_copies(p: AperpyProducts, out_dir: Path) -> AperpyProducts:
+    """p with kron, kron_err, detect_sci and detect_err replaced by uncompressed copies in out_dir where they are gzipped.
+
+    A copy is written (decompressed in a stream, never held in memory) only when it is missing or its original
+    changed; it gets the original's modification time. The originals are not modified.
+
+    Raises:
+        OSError: not enough free disk space in out_dir for the copies still to be written.
+    """
+    gz = {k: getattr(p, k) for k in UNCOMPRESSED if getattr(p, k) is not None and getattr(p, k).suffix == ".gz"}
+    if not gz:
+        return p
+    todo = {k: src for k, src in gz.items() if not _copy_current(src, out_dir / UNCOMPRESSED[k])}
+    need = sum(_uncompressed_bytes(src) for src in todo.values())
+    free = shutil.disk_usage(out_dir).free
+    if need > 0.95 * free:
+        raise OSError(f"uncompressed copies for ABC-Kron need {need / 1e9:.1f} GB in {out_dir}, but only "
+                      f"{free / 1e9:.1f} GB are free")
+    for k, src in todo.items():
+        dst = out_dir / UNCOMPRESSED[k]
+        part = dst.with_name(dst.name + ".part")
+        log.info("decompressing %s -> %s (for ABC-Kron's memory-mapped reads)", src.name, dst)
+        with gzip.open(src, "rb") as fin, open(part, "wb") as fout:
+            shutil.copyfileobj(fin, fout, 64 << 20)
+        st = src.stat()
+        os.utime(part, (st.st_atime, st.st_mtime))
+        os.replace(part, dst)
+    if len(todo) < len(gz):
+        log.info("reusing uncompressed copies of %s", ", ".join(gz[k].name for k in gz if k not in todo))
+    return dataclasses.replace(p, **{k: out_dir / UNCOMPRESSED[k] for k in gz})
+
+
+def remove_uncompressed(out_dir: Path) -> None:
+    """Delete the uncompressed copies (and any unfinished .part file) written by `uncompressed_copies`."""
+    removed = 0
+    for name in UNCOMPRESSED.values():
+        for f in (out_dir / name, out_dir / (name + ".part")):
+            if f.is_file():
+                f.unlink()
+                removed += 1
+    if removed:
+        log.info("removed the uncompressed copies of the ABC-Kron images from %s", out_dir)
 
 
 def write_valid_and_native_psf(p: AperpyProducts, out_dir: Path, erode_pix: int = VALID_ERODE_PIX) -> None:
@@ -224,8 +295,9 @@ def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, w
 
     data["field"].update(name=f"{conf.PROJECT}-{conf.VERSION}-{det}-K{kernel}".lower(),
                          zeropoint_ab=float(conf.KRON_ZPT))
-    data["images"] = {"dir": str(work_dir / "inputs"), "kron": str(p.kron), "kron_err": str(p.kron_err),
-                      "detect_sci": str(p.detect_sci), "detect_err": str(p.detect_err), "valid": WRITTEN["valid"],
+    img = lambda f: f.name if f.parent == work_dir / "inputs" else str(f)   # noqa: E731 (copies: by name)
+    data["images"] = {"dir": str(work_dir / "inputs"), "kron": img(p.kron), "kron_err": img(p.kron_err),
+                      "detect_sci": img(p.detect_sci), "detect_err": img(p.detect_err), "valid": WRITTEN["valid"],
                       "psf_matched": WRITTEN["psf_matched"], "psf_native": WRITTEN["psf_native"],
                       "segmap_noise": str(p.segmap)}
     data["catalog"].update(path=str(p.catalog), xy_offset="wcs", flux_unit_njy=float(unit))
@@ -250,9 +322,14 @@ def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, w
 
 def prepare(conf: Any, det_nickname: str, kernel: str, work_dir: Path, catalog: Path | None = None,
             workers: int = 8, inject: int = 96000) -> Path:
-    """Write the missing inputs and the config of an aperpy-2 run into work_dir; returns the config path."""
+    """Write the missing inputs and the config of an aperpy-2 run into work_dir; returns the config path.
+
+    Gzipped KRON and detection images are copied uncompressed into work_dir/inputs (`uncompressed_copies`); the
+    caller removes them with `remove_uncompressed` when ABC-Kron is done.
+    """
     p = aperpy_products(conf, det_nickname, kernel, catalog)
     (work_dir / "inputs").mkdir(parents=True, exist_ok=True)
+    p = uncompressed_copies(p, work_dir / "inputs")
     write_valid_and_native_psf(p, work_dir / "inputs")
     write_psf([p.psf_match], [1.0], work_dir / "inputs" / WRITTEN["psf_matched"])
     return write_config(conf, det_nickname, kernel, p, work_dir, workers, inject)
