@@ -30,6 +30,10 @@ import matplotlib.pyplot as plt
 from collections import Counter
 import glob
 from tqdm import tqdm
+try:  # run from src/ (pipeline scripts) or with src/ on sys.path
+    from band_files import find_band_file
+except ImportError:  # imported as a package module, e.g. 'from src.webb_tools import psf_cog'
+    from .band_files import find_band_file
 import warnings
 import sys
 
@@ -77,6 +81,10 @@ PATH_UVIS_ENERGY = os.path.join(data_path, 'Encircled_Energy_UVIS_ETCv2.txt')
 PATH_NIRISS_ENERGY = os.path.join(data_path, 'Encircled_Energy_NIRISS_ETCv2.txt')
 PIVOT_TRANSLATE = os.path.join(data_path, 'pivots.translate')
 
+
+def to_native_byteorder(arr):
+    swapped = arr.byteswap()
+    return swapped.view(swapped.dtype.newbyteorder())
 
 def compute_background(raw_img, mask, BACKTYPE, BACKPARAMS, DIR_OUTPUT=None, NICKNAME=None, HEADER=None):
     if BACKTYPE == 'VAR':
@@ -190,7 +198,10 @@ def hist_points(x, bins=None, weights=None):
     return bin_centers, bin_widths, counts, count_unc
 
 # Empty Apertures
-def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=PIXEL_SCALE, plotname=None, zpt_factor=1.):
+def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=PIXEL_SCALE, plotname=None, zpt_factor=1.,
+                    seed=1):
+    """Empty-aperture noise statistics; aperture diameters in arcsec, pixscl in arcsec/px.
+    seed: RNG seed for the aperture positions (None draws new positions each run)."""
     from alive_progress import alive_bar
     import numpy as np
     import scipy.stats as stats
@@ -224,6 +235,7 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
     except:
         return {}
 
+    rng = np.random.default_rng(seed)
     kept = 0
     positions = np.zeros((N, 2))
     medwht = np.zeros(N)
@@ -232,7 +244,7 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
     print(f'{np.nansum(checkimg)/np.nansum(checkimg!=-1)*100:2.1f}% of image available for sky measurements...')
     with alive_bar(N) as bar:
         while kept < N:
-            px, py = np.random.uniform(0, 1, 2)
+            px, py = rng.uniform(0, 1, 2)
             x, y = int(px * size[0]), int(py * size[1])
             xlo, xhi, ylo, yhi = x-maxaper,x+maxaper, y-maxaper,y+maxaper
             if (xlo < 0) | (xhi > size[0]) | (ylo < 0) | (yhi > size[1]):
@@ -254,7 +266,11 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
     # now do it in parallel
     print(f'Computing photometry in {len(aperrad)} empty aperture sizes...')
     apertures = [CircularAperture(positions, r=r) for r in aperrad]
-    output = aperture_photometry(img, apertures)
+    # positions are only checked to be empty out to the SCI_APER radius: in larger apertures, mask segment and
+    # no-data pixels and scale to the full area, as sep does for the source photometry (mask + segmap);
+    # apertures with more than 5% of their area masked are left out of the statistics below
+    output = aperture_photometry(img, apertures, mask=~checkimg)
+    maskedarea = aperture_photometry((~checkimg).astype(np.float32), apertures)
     print(f'Done!')
 
     aperstats = OrderedDict()
@@ -322,12 +338,13 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
 
     # measure moments + percentiles; AD test
     for i, diam in enumerate(aper):
-        phot = output[f'aperture_sum_{i}'] * zpt_factor
+        area = np.pi * aperrad[i]**2  # pix^2
+        phot = output[f'aperture_sum_{i}'] * zpt_factor * area / (area - maskedarea[f'aperture_sum_{i}'])
         aperstats[diam] = {}
 
         aperstats[diam]['phot'] = phot
 
-        phot = phot[~(np.isnan(phot) | (phot==0))]
+        phot = phot[~(np.isnan(phot) | (phot==0) | (maskedarea[f'aperture_sum_{i}'] > 0.05 * area))]
         print(f'Running statistics on {len(phot)} good measurements')
 
         snmad = mad_std(phot)
@@ -404,10 +421,6 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
 
 
     return aperstats
-# Star finder
-
-
-# Make auto mask
 
 def new_workingspace(version, path='.'):
     trypath = os.path.join(path, version)
@@ -417,7 +430,100 @@ def new_workingspace(version, path='.'):
     for dirname in ('external', 'intermediate', 'output', 'catalogs'):
         os.mkdir(os.path.join(path, f'{version}/{dirname}'))
 
+def reuse_images(version_old, version_new, path_old, path_new=None,
+                 raw=True, output=True, star_masks=False, psfs=True,
+                 det=True, kron=True):
+    """
+    Symlink existing images from one version to another to save storage space between versions when images wouldn't otherwise change.
 
+    Args:
+        version_old: source version for symlink images
+        version_new: destination version for symlink images
+        path_old: root directory that contains `version_old`
+        path_new: root directory that contains `version_new`, defaults to `path_old` if not given
+        raw: if True, symlink all images in version_old/external
+        output: if True, symlink all images in version_old/output
+        star_masks: if True, symlink all auto star masks in version_old/output/star_masks
+        psfs: if True, symlink all PSF *directories* in version_old/intermediate
+        det: if True, symlink all detection images in version_old/catalogs/{DET_NAME} for all DET_NAME
+        kron: if True, symlink all KRON images in version_old/catalogs/{DET_NAME}/{KERNEL} for all DET_NAME
+    Raises:
+        FileNotFoundError: the full path to `version_old` does not exist
+    """
+    trypath_old = os.path.join(path_old, version_old)
+    if not os.path.exists(trypath_old):
+        raise FileNotFoundError(f'Old path does not exist! {trypath_old}')
+
+    if path_new is None: path_new = path_old # assume paths are same if not provided
+    else: os.makedirs(path_new, exist_ok=True) # make path_new if it doesn't exist
+    trypath_new = os.path.join(path_new, version_new)
+    try:
+        new_workingspace(version=version_new, path=path_new)
+    except RuntimeError:
+        print(f'New path already exists ({trypath_new})!',
+              'Symlinking images only!')
+
+    if raw:
+        images = glob.glob(os.path.join(trypath_old, 'external/*.fits*'))
+        # also grab WCS tables if they exist
+        images += glob.glob(os.path.join(trypath_old, 'external/*.csv'))
+        for image in images:
+            image_new = image.replace(trypath_old, trypath_new)
+            if not os.path.exists(image_new):
+                os.symlink(image, image_new)
+
+    if output:
+        images = glob.glob(os.path.join(trypath_old, 'output/*.fits*'))
+        for image in images:
+            # don't symlink the gaia table if not symlinking star_masks too
+            if 'gaia' in image and not star_masks: 
+                continue
+            image_new = image.replace(trypath_old, trypath_new)
+            if not os.path.exists(image_new):
+                os.symlink(image, image_new)
+
+    if star_masks:
+        os.makedirs(os.path.join(trypath_new, 'output/star_masks/'), exist_ok=True)
+        images = glob.glob(os.path.join(trypath_old, 'output/star_masks/*'))
+        for image in images:
+            image_new = image.replace(trypath_old, trypath_new)
+            if not os.path.exists(image_new):
+                os.symlink(image, image_new)
+
+    if psfs:
+        dirs_old = glob.glob(os.path.join(trypath_old, 'intermediate/*'))
+        for dir_old in dirs_old:
+            dir_new = dir_old.replace(trypath_old, trypath_new)
+            if not os.path.exists(dir_new):
+                os.symlink(dir_old, dir_new)
+
+    if det or kron:
+        det_paths_old = glob.glob(os.path.join(trypath_old, 'catalogs/*/'))
+        for det_path_old in det_paths_old:
+            det_path_new = det_path_old.replace(trypath_old, trypath_new)
+            os.makedirs(det_path_new, exist_ok=True)
+            if det:
+                images = glob.glob(os.path.join(det_path_old, '*.fits*'))
+                for image in images:
+                    image_new = image.replace(det_path_old, det_path_new)
+                    if not os.path.exists(image_new):
+                        os.symlink(image, image_new)
+
+            if kron:
+                FILTER_TOKEN = re.compile(r"^f\d{3,4}[a-z]{1,2}\d?$", re.IGNORECASE)
+                kron_paths_old = [os.path.join(det_path_old, f)
+                                  for f in os.listdir(det_path_old)
+                                  if FILTER_TOKEN.match(f)]
+                for kron_path_old in kron_paths_old:
+                    kron_path_new = kron_path_old.replace(trypath_old, trypath_new)
+                    os.makedirs(kron_path_new, exist_ok=True)
+                    kernel = os.path.basename(kron_path_old)
+                    images = glob.glob(os.path.join(kron_path_old, f'*_KRON_K{kernel}*.fits*'))
+                    for image in images:
+                        image_new = image.replace(kron_path_old, kron_path_new)
+                        if not os.path.exists(image_new):
+                            os.symlink(image, image_new)
+    
 from photutils.aperture import aperture_photometry, CircularAperture
 def measure_cog(sci_cutout, pos):
     # make COG by apertures
@@ -428,6 +534,56 @@ def measure_cog(sci_cutout, pos):
 
     return radii, cog
 
+
+def get_pivots(filters, dir_config='None', translate_fname='None'):
+    # allow it to run if a single filter is given as a str
+    filters = filters if isinstance(filters, (list, tuple, np.ndarray)) else [filters]
+
+    from eazy.filters import FilterFile
+    from eazy.param import TranslateFile
+    # Symlink templates & filters from the eazy-code repository
+    import eazy
+    from eazy.utils import path_to_eazy_data
+    envpath = os.getenv('EAZYCODE')
+    if envpath is None:
+        envpath = os.path.join(path_to_eazy_data(), 'eazy-photoz')
+    print('EAZYCODE = '+envpath)
+    try:
+        eazy.symlink_eazy_inputs()
+    except:
+        Warning('Could not add symlinks...might be OK.')
+
+    try:
+        tr = TranslateFile(os.path.join(dir_config, translate_fname))
+    except:
+        if dir_config == 'None' or translate_fname == 'None':
+            msg = 'no path provided'
+        else:
+            msg = f'{os.path.join(dir_config, translate_fname)}'
+
+        print(f'WARNING: Cannot load config translate file ({msg}). '
+              'Using default!')
+        tr = TranslateFile(PIVOT_TRANSLATE)
+    res = FilterFile()
+    
+    filter_pwav = OrderedDict()
+    print('Building directory of pivot wavelengths')
+    for filter in filters:
+        filter_pwav[filter] = np.nan # ensures the order: atten_factor below is matched to FILTERS by position
+        for tryfilt in tr.trans:
+            if 'F' not in tr.trans[tryfilt]:
+                continue
+            if tryfilt.endswith(filter):
+                num = int(tr.trans[tryfilt][1:])
+                filter_pwav[filter] = res[num].pivot
+                print(filter, tryfilt, filter_pwav[filter])
+                break
+
+    if any(np.isnan(list(filter_pwav.values()))):
+        print(f'WARNING: {sum(np.isnan(list(filter_pwav.values())))} filters have missing pivot wavelengths '
+              f'({np.asarray(filters)[np.isnan(list(filter_pwav.values()))]})!')
+        
+    return filter_pwav
 
 def get_ee(filt, dir_config=None):
     IMPORT_NAMES = ("SW_FILTERS", "LW_FILTERS", "FILTERS_WFC", "FILTERS_ACS", "FILTERS_UVIS",
@@ -465,30 +621,31 @@ def get_ee(filt, dir_config=None):
         print(f'{filt} is NOT a valid filter!')
         encircled = None
 
+    # filt is now the table's column name: upper case, without the U/N instrument suffix
     return encircled, filt
 
 # Compute COG for PSF
 def psf_cog(psfmodel, filt, nearrad=None, fix_extrapolation=True, pixel_scale=None, norm_rad=1.0, dir_config=None):
     if pixel_scale is None: pixel_scale = PIXEL_SCALE
 
-    pos = np.shape(psfmodel)[0]/2.,  np.shape(psfmodel)[1]/2.
+    pos = np.shape(psfmodel)[0]//2,  np.shape(psfmodel)[1]//2  # PSF peak pixel (odd stamps); shape/2 was half a pixel off
     radii, cog = measure_cog(psfmodel, pos)
     radii *= pixel_scale
 
     if fix_extrapolation:
-        encircled, filt = get_ee(filt, dir_config)
+        encircled, ee_col = get_ee(filt, dir_config)
 
         if encircled is None:
-            raise
+            raise ValueError(f'No encircled-energy table for {filt}')
 
-        # max_rad = radius[-1]
-        large_rad = encircled['aper_radius']
-        large_ee =  encircled[filt]
+        large_rad = encircled['aper_radius'] # arcsec
+        large_ee =  encircled[ee_col]
 
         ok = radii<norm_rad
         radii = radii[ok]
         cog = cog[ok]
-        cog *= large_ee[np.argmin(np.abs(large_rad-norm_rad))] / cog[-1]
+        # anchor at norm_rad itself: the NIRCam/WFC3/ACS tables have a 1.0" row, the NIRISS and UVIS ones do not
+        cog *= np.interp(norm_rad, large_rad, large_ee) / cog[-1]
         radii = np.array(list(radii)+list(large_rad[large_rad>norm_rad]))
         cog_norm = np.array(list(cog)+list(large_ee[large_rad>norm_rad]))
     else:
@@ -520,7 +677,8 @@ def compute_isofluxes(seg_flat, sci_flat):
     """Sum sci_flat over the pixels of each segment ID > 0, in ascending ID order.
 
     Vectorised with np.bincount; the per-pixel Python loop it replaces took hours on a
-    1e8-pixel segmap. Output order matches np.unique(seg_flat[seg_flat > 0]).
+    1e8-pixel segmap. Returns (ids, sums); ids = np.unique(seg_flat[seg_flat > 0]),
+    which source_extract.py checks against the catalog IDs.
     """
     src = seg_flat > 0
     if not src.any():
@@ -528,7 +686,7 @@ def compute_isofluxes(seg_flat, sci_flat):
     ids, inv = np.unique(seg_flat[src].astype(np.int64),
                          return_inverse=True)
     sums = np.bincount(inv, weights=sci_flat[src])
-    return sums.astype(np.float32)
+    return ids, sums.astype(np.float32)
 
 def find_friends(seg, grow=False):
     segmask = np.where(seg > 0, 1, 0)
@@ -546,6 +704,38 @@ def find_friends(seg, grow=False):
         fr = ids[group_assoc==group_id]
         friends[id] = fr[fr!=id]
     return friends
+
+def segment_overlap(seg, x, y, r, ids, min_frac=None):
+    """Fraction of each circular aperture that falls on pixels of OTHER segments.
+
+    seg: segmentation map (2-d, 0 = sky); x, y: 0-indexed aperture centres (px); r: aperture radii (px);
+    ids: each source's own segment ID. Returns frac (NaN where x, y or r is not usable) and a dict
+    {id: IDs of the other segments inside its aperture}, filled only for sources with frac > min_frac.
+    The aperture area is clipped at the image edge, so frac is relative to the area inside the image.
+    """
+    seg = np.ascontiguousarray(seg, dtype=np.int32)
+    x, y, r = (np.asarray(v, dtype=float) for v in (x, y, r))
+    ids = np.asarray(ids, dtype=np.int32)
+    frac = np.full(len(x), np.nan)
+    good = np.isfinite(x) & np.isfinite(y) & np.isfinite(r) & (r > 0)
+    ones = np.ones(seg.shape, dtype=np.float32)
+    # positive seg_id: sep drops pixels of other segments and does not rescale the sum
+    kept = sep.sum_circle(ones, x[good], y[good], r[good], segmap=seg, seg_id=ids[good], subpix=0)[0]
+    full = sep.sum_circle(ones, x[good], y[good], r[good], subpix=0)[0]
+    del ones
+    frac[good] = np.where(full > 0, 1. - kept / np.where(full > 0, full, 1.), np.nan)
+
+    neighbours = {}
+    if min_frac is not None:
+        ny, nx = seg.shape
+        for i in np.flatnonzero(np.nan_to_num(frac) > min_frac):
+            x0, x1 = max(int(np.floor(x[i] - r[i])), 0), min(int(np.ceil(x[i] + r[i])) + 1, nx)
+            y0, y1 = max(int(np.floor(y[i] - r[i])), 0), min(int(np.ceil(y[i] + r[i])) + 1, ny)
+            yy, xx = np.mgrid[y0:y1, x0:x1]
+            stamp = seg[y0:y1, x0:x1][(xx - x[i])**2 + (yy - y[i])**2 <= r[i]**2] # pixel centres inside
+            others = np.unique(stamp)
+            neighbours[ids[i]] = others[(others != 0) & (others != ids[i])]
+    return frac, neighbours
 
 def get_date():
     from datetime import datetime
@@ -661,16 +851,18 @@ def make_cutout(ra, dec, size, nickname, filters, dir_images, precomp=None, row=
 
     if plot:
         if len(filters) > 7:
-            fig, axes = plt.subplots(ncols=8, nrows=2, figsize=(3*10, 3*3))
+            fig, axes = plt.subplots(ncols=10, nrows=2, figsize=(3*10, 3*3))
         else:
             fig, axes = plt.subplots(ncols=len(filters), figsize=(3*len(filters), 3))
 
     for filt, ax in zip(filters, axes.flatten()):
+        print(filt)
 
         if precomp is None:
-            fn = glob.glob(os.path.join(dir_images, f'*{filt}*_sci*.fits.gz'))[0]
-            if not os.path.exists(fn):
-                print(f'WARNING -- image for {filt} does not exist at {fn}. Skipping!')
+            try:  # whole band token: 'f606w' never matches an 'f606wu' image
+                fn = find_band_file(dir_images, filt, '_skysubvar')
+            except FileNotFoundError as e:
+                print(f'WARNING -- {e}. Skipping {filt}!')
                 continue
             hdu = fits.open(fn)[0]
             img = hdu.data
@@ -740,7 +932,7 @@ def make_cutout(ra, dec, size, nickname, filters, dir_images, precomp=None, row=
                 scale = 1
             ax.imshow(img, cmap='RdGy', norm=SymLogNorm(3*rms, 1, -scale, scale))
             # print(flux, fluxerr, snr)
-            ax.text(0.05, 1.05, f'{filt}\n{flux:2.2f}+/-{fluxerr:2.2f} 10*nJy (S/N:{snr:2.2f})', transform=ax.transAxes)
+            ax.text(0.05, 1.05, f'{filt}\n{flux:2.2f}+/-{fluxerr:2.2f}\n10*nJy (S/N:{snr:2.2f})', transform=ax.transAxes)
             ax.axes.xaxis.set_visible(False)
             ax.axes.yaxis.set_visible(False)
 
@@ -857,7 +1049,7 @@ def get_gaia_radec_at_time(gaia_tbl, date=2015.5, format='decimalyear'):
     return(coord_at_time)
 
 
-def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=None, col2=None, return_idx=False, checkmask=True, unique=False):
+def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=None, col2=None, return_idx=False, checkmask=True, unique=False, return_sep=False):
     """Quick crossmatching of catalogs, including debug plots.
 
     Parameters
@@ -873,6 +1065,9 @@ def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=Non
     plot : bool, optional
         Plotting switch, by default False
     """
+
+    # allow it to run if a single thresh is given
+    thresh = thresh if isinstance(thresh, (list, tuple, np.ndarray)) else [thresh]
 
     if verbose > 0: print('catalog_tools.crossmatch :: Beginning catalog crossmatch.')
 
@@ -997,6 +1192,9 @@ def crossmatch(cat1, cat2, thresh=[1*u.arcsec,], verbose=1, plot=False, col1=Non
     print(f'idx2: {len(np.unique(idx2))} unique entires out of {len(idx2)}')
 
     if return_idx:
+        if return_sep:
+            # separation of each matched pair after the median offset was removed, arcsec, aligned with idx1
+            return cat1[idx1], cat2[idx2], idx1, idx2, d2d[sel_thresh].to(u.arcsec).value
         return cat1[idx1], cat2[idx2], idx1, idx2
 
     return cat1[idx1], cat2[idx2]
@@ -1055,7 +1253,7 @@ def get_epoch(row, filt):
             prov = 'CALACS'
 
         # obs_id = f'{row['FILE'].split('_')[0][:-3]}{extension}'
-        obs_id = f'{row['FILE']}*'
+        obs_id = f'{row["FILE"]}*'
         try:
             obs_table = Observations.query_criteria(obs_collection='HST', instrument_name=inst, 
                                                     provenance_name=prov, filters=filt.upper(),
@@ -1397,13 +1595,16 @@ def transform_polygon_ordered(polygon_region, scale, pa_deg=0, target_xy=None, o
 
 
 def build_star_mask(sciname, whtname, gaia_table, wcs_table, outname='', cutout_size=151, 
-                    delta=None, gamma=None, spike_width=None, rank=2, conn=2, niter=None):
-    
-    FILTER_TOKEN = re.compile(r'[-_]f\d{3,4}[a-z]{1,2}\d?_?', re.IGNORECASE)
-    rs = FILTER_TOKEN.search(sciname.lower())
-    if not rs:
-        raise ValueError(f"Filter token not found in '{sciname}'")
-    filt = rs.group(0).lstrip('-_').rstrip('_').lower()
+                    delta=None, gamma=None, spike_width=None, rank=2, conn=2, niter=None, filt=None):
+    # filt: band name, used for the instrument settings and the output names '{outname}_{filt}_*'. Pass it
+    # (combine_catalogs_kronlike.py does); without it the band is read from the image's file name (not its
+    # folders): the first whole token like f444w, f150w2, f606wu, with any separators around it
+    if filt is None:
+        rs = re.search(r'(?<![a-z0-9])f\d{3,4}[a-z]{1,2}\d?(?![a-z0-9])', os.path.basename(sciname), re.IGNORECASE)
+        if not rs:
+            raise ValueError(f"no filter name found in '{os.path.basename(sciname)}': pass filt=")
+        filt = rs.group(0)
+    filt = filt.lower()
 
     if gamma is None:
         if filt.upper() in FILTERS_WFC:
@@ -1467,7 +1668,7 @@ def build_star_mask(sciname, whtname, gaia_table, wcs_table, outname='', cutout_
     for key in wcstab.colnames:
         wcstab.rename_column(key, key.upper())
     wcstab['EPOCH'] = np.empty(len(wcstab), dtype=object)
-    wcstab['FILE'] = np.strings.slice(wcstab['FILE'], -12)
+    wcstab['FILE'] = [str(f)[:-12] for f in wcstab['FILE']] # as np.strings.slice(FILE, -12), which needs numpy >= 2.3
     epochdict = dict()
     
     for rr, row in enumerate(wcstab):
@@ -1518,7 +1719,7 @@ def build_star_mask(sciname, whtname, gaia_table, wcs_table, outname='', cutout_
             pa_offset = 45.
         else:
             pa_offset = 0.
-        spmax = span[idx_sorted[ind]] / np.cos(np.deg2rad((pa_ref+pa_offset) % 45))
+        spmax = span[idx_sorted[ind]] / np.cos(np.deg2rad(45 - abs((pa_ref+pa_offset) % 90 - 45)))  # angle to the nearest pixel axis
 
         if filt.upper() not in FILTERS_WFC + FILTERS_UVIS:
             spmax *= 2

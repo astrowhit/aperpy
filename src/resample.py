@@ -14,9 +14,10 @@ sys.path.insert(0, PATH_CONFIG)
 from config import DIR_IMAGES, SW_FILTERS, BLOCK_WHT_REPLACE,\
                    BORROW_HEADER_FILE, PIXEL_SCALE, USE_EXPTIME
 
-SCI_FILENAMES = list(glob.glob(DIR_IMAGES+f'/*_sci.fits*'))
+print(os.path.join(DIR_IMAGES,f'*_sci.fits*'))
+SCI_FILENAMES = list(glob.glob(os.path.join(DIR_IMAGES,f'*_sci.fits*')))
 BORROW_HEADER = fits.getheader(BORROW_HEADER_FILE)
-PIXEL_SCALE_STR = f'{1000*PIXEL_SCALE:d}'
+PIXEL_SCALE_STR = f'{round(1000*PIXEL_SCALE):d}'
 
 os.makedirs(f'{DIR_IMAGES}raw/', exist_ok=True)
 
@@ -44,7 +45,8 @@ for filename in SCI_FILENAMES:
     print(filename)
     print(wht_filename)
 
-    scale = int(PIXEL_SCALE/pcs)
+    scale = int(round(PIXEL_SCALE/pcs)) # int() alone truncates 0.06/0.02 = 2.9999999999999996 to 2
+    assert scale >= 1 and np.isclose(scale * pcs, PIXEL_SCALE), f'{pcs}"/px does not block-sum to {PIXEL_SCALE}"/px'
     block_wht = block_reduce(wht, scale, func=np.sum) / (scale**2)**2
     block_sci = block_reduce(sci*wht, scale, func=np.sum) / block_wht / (scale**2)
 
@@ -109,7 +111,9 @@ if USE_EXPTIME:
         print('Reading from...')
         print(filename)
 
-        block_exp = block_replicate(exp, int(pcs/PIXEL_SCALE), conserve_sum=False)
+        rep = int(round(pcs/PIXEL_SCALE))
+        assert rep >= 1 and np.isclose(rep * PIXEL_SCALE, pcs), f'{pcs}"/px exposure map does not replicate to {PIXEL_SCALE}"/px'
+        block_exp = block_replicate(exp, rep, conserve_sum=False)
         block_exp[~np.isfinite(block_exp)]=0.
 
         cols = ['CRPIX1',

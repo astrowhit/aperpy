@@ -12,7 +12,7 @@ KERNELS = {}
 KERNELS['f444w'] = 'regularization'
 
 DETECTION_PARAMS = dict(
-    thresh =  1.2,
+    thresh = 1.0,
     minarea = 3,
     kernelfwhm = 3.5,
     deblend_nthresh = 64,
@@ -25,15 +25,18 @@ PHOT_APER = [0.2, 0.32, 0.48, 0.7, 1.0, 1.4] # diameter in arcsec
 PHOT_AUTOPARAMS = 2.5, 1.0 # Kron-scaling radius, mimumum kron factor
 PHOT_FLUXRADIUS = 0.5, 0.6 # FLUX_RADIUS at 50% and 60% of flux (always keep 0.5!)
 PHOT_KRONPARAM = 6.0 # SE hardcodes this as 6.0
-PHOT_USEMASK = True # masks out neighbors when measuring kron, auto fluxes, and flux radius (not circ apers)
+PHOT_USEMASK = True # masks out neighbors when measuring kron, auto fluxes, flux radius and circular apertures
+PHOT_USEMASK_APER = True # use the masked circular (colour) apertures too; False = unmasked, as UNCOVER <= v5.4.1 (PHOT_USEMASK if unset)
 FLAG_CLEANED = True # flag sources that would be cleaned by SEP
 USE_CLEANED = True # remove flag_clean=1 sources from use_phot
 
 PIXEL_SCALE = 0.04 # arcsec / px
 APPLY_MWDUST = 'MEDIAN'
 USE_FFT_CONV = True
+CONV_MISSING_FRAC = 0.05 # matched pixels with more of the |kernel| weight on missing data are set to no data
 
 PHOT_EMPTYAPER_DIAMS = np.linspace(0.16, 1.4, 30)
+PHOT_EMPTYAPER_SEED = 1 # RNG seed for the empty-aperture positions (None: new positions each run)
 
 GROW_SEGMAP = True # grow segmap to more aggressively flag blends
 BLEND_SHRINK_FACTOR = 1.2 # factor by which the isophotal areas are shrunk for assigning apertures to blends
@@ -59,7 +62,6 @@ BORROW_HEADER_FILE = 'path/to/image/file/'
 
 PATH_SW_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_SW_ETCv2.txt')
 PATH_LW_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_LW_ETCv2.txt')
-PATH_HST_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_HST_ETCv2.txt')
 PATH_WFC_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_WFC3_ETCv2.txt')
 PATH_ACS_ENERGY = os.path.join(APERPY, 'config/Encircled_Energy_ACS_ETCv2.txt')
 # UVIS filters have suffix U, e.g. F275WU
@@ -103,19 +105,47 @@ WEBB_FILTERS = SW_FILTERS + LW_FILTERS + FILTERS_NIRISS
 FILTERS = HST_FILTERS + WEBB_FILTERS
 FILTERS = [filt.lower() for filt in FILTERS]
 
+WFC_CORR = True # correction for count-rate non-linearity in WFC3 IR data
 
 ### DETECTION COADD # use '-' in nicknames, NOT '_'
-DETECTION_GROUPS = {'LW':{}}
+DETECTION_GROUPS = {'LW':{}, 'WEBB':{}}
 DETECTION_GROUPS['LW']['filters'] = ('f277w', 'f356w', 'f444w')
 DETECTION_GROUPS['LW']['method'] = 'noise-equal'
+
+DETECTION_GROUPS['WEBB']['filters'] = tuple(FILTERS)
+DETECTION_GROUPS['WEBB']['method'] = 'chi-mean'
+DETECTION_GROUPS['WEBB']['n_regions'] = 3
+DETECTION_GROUPS['WEBB']['positive_only'] = True
+# pre-smoothing the detection image requires a higher thresh than smooth=False (i.e., thresh * smooth_fact)
+# typically, this thresh is increased by a factor of `sum(k)/np.sqrt(sum(k**2))` where k is the detection kernel,
+# though this factor can change depending on the noise properties of your detection image
+DETECTION_GROUPS['WEBB']['smooth'] = True
+# smooth_fact=5.28 is typical for a kernel with fwhm=3.5,
+# if smooth_fact is None or is not provided, default to `sum(k)/np.sqrt(sum(k**2))`
+DETECTION_GROUPS['WEBB']['smooth_fact'] = None 
 
 USE_COMBINED_KRON_IMAGE = True   # uses a REF_BAND PSF-matched NE image for kron radius/flux + flux radius
 KRON_COMBINED_BANDS = {}
 KRON_COMBINED_BANDS['LW'] = ('f277w', 'f356w', 'f444w')
+KRON_COMBINED_BANDS['WEBB'] = tuple(FILTERS)
 KRON_ZPT = 28.9 # I hope it's the same as all of your combined mosaics!
 KRON_MASKBLENDS = True # if True, mask large Kron radii for blended sources 
 KRON_SUBAPER_MAX = 2.0 # aperture to substitute for sources with unreliable Kron when color aper is 1.4"
+# total flux for sources with an unreliable Kron radius (flag_kron=1), e.g. blends:
+# 'subaper' = next larger aperture divided by the PSF curve of growth (aperpy-2); 'circle' = circular colour aperture with
+# its point-source correction, use_circle=1 (UNCOVER v5.2). 'subaper' if unset.
+KRON_BADKRON_RULE = 'subaper'
+# also treat a source as a blend if more than this fraction of its circularised Kron aperture lies on other segments,
+# touching or not ('subaper' only; dominance is then tested against those segments too). None = off.
+KRON_OVERLAP_FRAC = None
 
+### ABC-KRON TOTAL-FLUX CORRECTION (optional; src/abckron_totcor.py, https://github.com/ivolabbe/abckron)
+USE_ABCKRON = False # after make_supercatalog.py, write <SUPER catalog>_abckron.fits with tot_cor_abc
+ABCKRON_APPLY = 'none' # 'none': only add tot_cor_abc; 'rescale': f_X, e_X <- f_X, e_X / tot_cor * tot_cor_abc
+ABCKRON_N_INJECT = 96000 # number of injected sources used to create ABC-Kron model (default 96000)
+ABCKRON_MODEL = None # calibrated ABC-Kron model (JSON); None: calibrate the field first (cached)
+ABCKRON_WORKERS = 8 # ABC-Kron's injection processes (default 8)
+ABCKRON_KEEP_UNCOMPRESSED = False # keep the uncompressed copies between runs (default False)
 
 DETECTION_NICKNAMES = []
 for nickname in DETECTION_GROUPS:
@@ -127,7 +157,7 @@ for nickname in DETECTION_GROUPS:
 
 DETECTION_IMAGES = OrderedDict()
 for group in DETECTION_GROUPS:
-    for filt in DETECTION_GROUPS[group]:
+    for filt in DETECTION_GROUPS[group]['filters']:
         for path in glob.glob(DIR_OUTPUT+'*'):
             if (f'sci{SKYEXT}.fits.gz' in path) & (filt in path):
                 DETECTION_IMAGES[filt] = path
@@ -138,7 +168,9 @@ ID_FLOOR = 0 # value to add to all IDs
 ### CROSSMATCH to old ID versions
 # set path to None to ignore
 XCAT_FILENAMES_MAIN = None 
-# or e.g., XCAT_FILENAMES_MAIN = {'LW': 'path/to/previous/LW/catalog/version.fits'}
+# or e.g., 
+# XCAT_FILENAMES_MAIN = {'LW': 'path/to/previous/LW/catalog/version.fits',
+#                        'WEBB': 'path/to/previous/WEBB/catalog/version.fits'}
 XCAT_NAME_MAIN = 'id' # column to include, name to use
 XCAT_RAD_MAIN = 0.08
 
@@ -152,9 +184,10 @@ FLUX_UNIT = '10*nJy'
 MATCH_BAND = 'f444w' # indicates band used to match PSFs
 PSF_REF_NAME = f'{MATCH_BAND.lower()}_psf.fits'
 MAGLIM = (14,26)
-PSF_EXCLUDE_POSITIONS = [] # e.g., [(x, y, half_width), ...] 
+PSF_EXCLUDE_POSITIONS = [] # e.g., [(x, y, half_width), ...]
 # in 0-indexed pixels of the PSF source images
 # peaks inside these boxes never enter the PSF stack
+PSF_STARCAT_DIR = None # directory of existing candidate-star lists to reuse instead of running find_stars
 PSF_DICT = {
     # oPSF generation
     'cutout_size':{}, # diameter of PSF cutout in arcsec
@@ -169,7 +202,8 @@ PSF_DICT = {
 
     # PSF homogenization
     'method':{}, # method used to homogenize PSF ('pypher' or 'phoutils')
-    'pypher_r':{}, # pypher regularization parameter for PSF homogenization
+    'lambda':{}, # Wiener regularization parameter for PSF homogenization
+    'penalty': {}, # regularization penalty operator. 'laplacian' is Pypher-like
     'oversample':{}, # oversampling factor for PSF homogenization
     'alpha':{}, # alpha parameter for photutils SplitCosineBellWindow
     'beta':{}, # beta parameter for photutils SplitCosineBellWindow
@@ -203,9 +237,15 @@ ITERATE_ZP = False
 # EXPERTS ONLY
 ITERATE_ZP_LIKE_GABE = False
 EAZY_FLOOR = False
-MAG_PRIOR = True # use the eazy magnitude prior
-PRIOR_FILE = 'F160W' # eazy prior template filte (F160W, K, R)
-PRIOR_FILTER = 'f160w' #filter to use with magnitude prior, defaults to F160W
+MAG_PRIOR = False # use the eazy magnitude prior; off by default (False if unset)
+PRIOR_FILE = 'F160W' # eazy prior template filter (F160W, K, R); read only if MAG_PRIOR
+PRIOR_FILTER = 'f160w' # filter to use with magnitude prior; read only if MAG_PRIOR
+# EAZY backends to run: 'standard' (eazy-py as installed) and/or 'jit' (T. Harvey's numba fork of eazy-py).
+# Each backend writes its own outputs; 'jit' adds '_jit' after the template set in every file name.
+EAZY_BACKENDS = ['standard',] # ['standard', 'jit'] (['standard'] if unset)
+EAZY_JIT_PATH = None # directories put first on sys.path for 'jit' (fork checkout, numba site dir); None = fork installed
+EAZY_JIT_THREADS = None # numba threads for 'jit'; None = all cores (overrides a pipeline-wide NUMBA_NUM_THREADS=1)
+EAZY_FIXES = False # Turn on T. Harvey's EAzY fixes
 TEMPLATE_SETS = ('fsps_full', 'sfhz')
 EAZY_APERS = ['SUPER', 0.32] #Catalogs to run eazy on
 SN_LIM_EAZY = 5 # S/N cutoff for comparing EAzY photo-z to spec-z
@@ -323,7 +363,7 @@ FILTERS_TO_SKIP = []
 BP_USE = True
 BP_FLUXRATIO = (0.7, 0.32)
 BP_FLUXRATIO_RANGE = (0, 1.1)
-BP_FILT = {'LW':'f444w'}
+BP_FILT = {'LW':'f444w', 'WEBB':'f444w'}
 BP_MAGLIMIT = 26.
 BP_APERSIZE = 0.7
 

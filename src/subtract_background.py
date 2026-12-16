@@ -46,12 +46,13 @@ for filename in SCI_FILENAMES:
     head = fits.getheader(fn_sci)
     img = fits.getdata(fn_sci)
     wht = fits.getdata(fn_wht)
-    mask = None
+    mask = wht <= 0.
     # mask = (wht <= 0.) & np.isnan(wht)
     # mask[~mask] = sigma_clip(img[~mask], sigma=5, masked=True, grow=2).mask
 
     img[wht<=0.] = np.nan
     back = compute_background(img, mask, BACKTYPE.upper(), BACKPARAMS)
+    back = np.broadcast_to(back, img.shape).astype(np.float32)  # GLOBAL and MED return a scalar
     img[wht<=0.] = 0.
     back[wht<=0.] = 0.
 

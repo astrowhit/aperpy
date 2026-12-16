@@ -20,22 +20,39 @@ sys.path.insert(0, PATH_CONFIG)
 from config import DIR_PSFS, PIXEL_SCALE, DIR_IMAGES, DIR_OUTPUT, FILTERS, PHOT_ZP, \
                 MATCH_BAND, SKYEXT, DIR_KERNELS, MAGLIM, PSF_DICT, OVERWRITE
 from psf_tools import *
+from band_files import find_band_file
 try:
     from config import PSF_EXCLUDE_POSITIONS
 except ImportError:  # older configs predate this option
     PSF_EXCLUDE_POSITIONS = []
+try:
+    from config import PSF_STARCAT_DIR  # reuse candidate-star lists from an earlier run instead of find_stars
+except ImportError:
+    PSF_STARCAT_DIR = None
 
-def find_one(pattern):
-    # glob(...)[0] silently picked an arbitrary file when a pattern matched several (e.g. f606w vs f606wu)
-    hits = glob.glob(pattern)
-    if len(hits) != 1:
-        sys.exit(f'ERROR :: expected exactly one file for {pattern}, found {len(hits)}: {hits}')
-    return hits[0]
+def existing_starcat(band):
+    # new name '{band}_star_cat.fits', or the pre-aperpy-2 '<image name>_star_cat.fits'; exact band token
+    exact = os.path.join(PSF_STARCAT_DIR, f'{band}_star_cat.fits')
+    if os.path.isfile(exact):
+        return exact
+    return find_one(PSF_STARCAT_DIR, band, 'star_cat', ('.fits',))
+
+def find_one(directory, band, suffix, endings=('.fits', '.fits.gz')):
+    # the band as a whole token anywhere before the suffix: '_f606w_', '-f606w_', '-f606w-clear_' all match,
+    # 'f606wu' does not (band_files.py); exactly one file, never a backup such as 'sci.fits.gz.og'
+    try:
+        return find_band_file(directory, band, suffix, endings)
+    except FileNotFoundError as e:
+        sys.exit(f'ERROR :: {e}')
+
+def psf_file(band):
+    # '<band>_psf.fits' (or '<...band>_psf.fits'); not '_psf_cat.fits' / '_psf_norm.fits'
+    return find_one(DIR_PSFS, band, '_psf', ('.fits',))
 
 def sci_image(band):
-    # sky-subtracted images live in DIR_OUTPUT, raw ones in DIR_IMAGES; match the band token exactly
+    # sky-subtracted images live in DIR_OUTPUT, raw ones in DIR_IMAGES
     dir_sci = DIR_IMAGES if SKYEXT == '' else DIR_OUTPUT
-    return find_one(os.path.join(dir_sci, f'*_{band}_*sci{SKYEXT}.fits*'))
+    return find_one(dir_sci, band, f'sci{SKYEXT}')
 
 outdir = DIR_PSFS
 if not os.path.exists(outdir):
@@ -95,11 +112,17 @@ for pfilt in use_filters:
 
     showme = False
 
-    peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir,
-        label=pfilt, zp=PHOT_ZP[pfilt], range=range, radii=radii,
-        threshold_max=threshold_max, mag_lim=mag_lim, npeaks=npeaks,
-        exclude_positions=PSF_EXCLUDE_POSITIONS)
-    
+    if PSF_STARCAT_DIR is not None:
+        fn_starcat = existing_starcat(pfilt)
+        print(f'Reading candidate stars from {fn_starcat} (PSF_STARCAT_DIR); find_stars not run')
+        peaks = Table.read(fn_starcat)
+        peaks.write(os.path.join(plotdir, f'{pfilt}_star_cat.fits'), overwrite=True) # where AUTOSTAR looks
+    else:
+        peaks, stars = find_stars(filename, outdir=DIR_PSFS, plotdir=plotdir, filt=pfilt,
+            label=pfilt, zp=PHOT_ZP[pfilt], range=range, radii=radii,
+            threshold_max=threshold_max, mag_lim=mag_lim, npeaks=npeaks,
+            exclude_positions=PSF_EXCLUDE_POSITIONS)
+
     print(f'Found {len(peaks)} bright sources')
 
     maglim = MAGLIM
@@ -136,7 +159,7 @@ for pfilt in use_filters:
         continue
 
     psfname = os.path.join(DIR_PSFS, f'{pfilt}_psf.fits')
-    outname = psfname.replace('psf','kernel').replace(DIR_PSFS, DIR_KERNELS)
+    outname = os.path.join(DIR_KERNELS, f'{pfilt}_kernel.fits') # not psfname.replace: 'psf' may be in the directory path
     if not OVERWRITE and os.path.exists(outname):
         print(f'{pfilt} kernel already exists, will not overwrite.\n'
               'Check OVERWRITE param in config if this is not the desired effect.')
@@ -163,7 +186,7 @@ for pfilt in use_filters:
     target_psf /= target_psf.sum()
 
     print(f'Building {pfilt}-->{MATCH_BAND} kernel...')
-    assert(filt_psf.shape == target_psf.shape, f'Shape of filter psf ({filt_psf.shape}) must match target psf ({target_psf.shape})')
+    assert filt_psf.shape == target_psf.shape, f'Shape of filter psf ({filt_psf.shape}) must match target psf ({target_psf.shape})'
     if method == 'regz':
         print(pfilt, penalty)
         kernel = make_wiener_kernel(filt_psf, target_psf, regularization=reg_val, penalty=penalty)
@@ -188,14 +211,14 @@ for pfilt in use_filters:
         kernel = block_reduce(kernel,block_size=oversample, func=np.sum)
         kernel /= kernel.sum()
 
-    print(f'Writing {pfilt}-->{MATCH_BAND} kernel to {outname.lower()}')
-    fits.writeto(outname.lower(), np.float32(np.array(kernel/kernel.sum())),overwrite=True)
+    print(f'Writing {pfilt}-->{MATCH_BAND} kernel to {outname}')
+    fits.writeto(outname, np.float32(np.array(kernel/kernel.sum())),overwrite=True)
 
 nfilt = len(use_filters[1:])
 plt.figure(figsize=(30,nfilt*4))
 npanel = 7
 
-target_psf = fits.getdata(glob.glob(DIR_PSFS+'*'+MATCH_BAND.lower()+'*'+'psf.fits')[0])
+target_psf = fits.getdata(psf_file(MATCH_BAND))
 target_psf /= target_psf.sum()
 
 print(f'Plotting kernel checkfile...')
@@ -203,13 +226,13 @@ for i, pfilt in enumerate(use_filters[1:]):
 
     print(DIR_PSFS)
     print(pfilt.lower())
-    psfname = glob.glob(DIR_PSFS+'*'+pfilt.lower()+'*'+'psf.fits')[0]
+    psfname = psf_file(pfilt)
     outname = DIR_KERNELS+os.path.basename(psfname).replace('psf','kernel')
 
     filt_psf = fits.getdata(psfname)
     filt_psf /= filt_psf.sum()
 
-    kernel = fits.getdata(outname.lower())
+    kernel = fits.getdata(outname)
 
     simple = simple_norm(kernel,stretch='linear',power=1, vmin=-5e-4, vmax=5e-4)
 

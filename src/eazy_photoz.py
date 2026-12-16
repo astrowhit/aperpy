@@ -2,7 +2,34 @@ import os, sys, glob
 import multiprocessing
 if __name__ == '__main__':
     multiprocessing.set_start_method('fork')
+
+DIR_CONFIG = sys.argv[1]
+sys.path.insert(0, DIR_CONFIG)
+import config
+
+# EAZY backend, optional 7th argument: 'standard' (eazy-py as installed) or 'jit' (T. Harvey's numba fork).
+# The backend must be set up before eazy (and numba) are imported.
+EAZY_BACKEND_NAMES = ('standard', 'jit')
+BACKEND = sys.argv[7] if len(sys.argv) > 7 else 'standard'
+if BACKEND not in EAZY_BACKEND_NAMES:
+    raise ValueError(f'EAZY backend must be one of {EAZY_BACKEND_NAMES}, not {BACKEND!r}')
+if BACKEND == 'jit':
+    EAZY_JIT_PATH = getattr(config, 'EAZY_JIT_PATH', None)
+    EAZY_JIT_THREADS = getattr(config, 'EAZY_JIT_THREADS', None)
+    if isinstance(EAZY_JIT_PATH, str):
+        EAZY_JIT_PATH = [EAZY_JIT_PATH]
+    for path in reversed(EAZY_JIT_PATH or []):
+        sys.path.insert(0, path)
+    # the fork's prange loops follow NUMBA_NUM_THREADS, which pipelines often pin to 1 for multiprocessing
+    if EAZY_JIT_THREADS is None:
+        os.environ.pop('NUMBA_NUM_THREADS', None) # numba then uses all cores
+    else:
+        os.environ['NUMBA_NUM_THREADS'] = str(int(EAZY_JIT_THREADS))
+
+import inspect
 import numpy as np
+import matplotlib
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from astropy.table import Table
 
@@ -13,19 +40,22 @@ import eazy.hdf5
 from eazy.param import TranslateFile
 print(eazy.__version__)
 
+# only the numba fork has use_numba; refuse to label one backend's output with the other's name
+IS_JIT_EAZY = 'use_numba' in inspect.signature(eazy.photoz.PhotoZ.fit_catalog).parameters
+if IS_JIT_EAZY != (BACKEND == 'jit'):
+    raise RuntimeError(f'EAZY backend {BACKEND!r} requested, but the eazy at {os.path.dirname(eazy.__file__)} is '
+                       f'{"the numba fork" if IS_JIT_EAZY else "standard eazy-py"}. Check EAZY_JIT_PATH or the environment.')
+print(f'EAZY backend: {BACKEND} ({os.path.dirname(eazy.__file__)})')
+FIT_KWARGS = {'use_numba': True} if BACKEND == 'jit' else {}
+
 # Fetch the eazy-photoz data (templates, filters) if they are not already installed
 eazy.fetch_eazy_photoz()
 
 # Symlink templates & filters from the eazy-code repository
-envpath = os.getenv('EAZYCODE')
-if envpath is None:
-    envpath = os.path.join(eazy.utils.path_to_eazy_data(), 'eazy-photoz')
-print('EAZYCODE = '+envpath)
-
-try:
-    eazy.symlink_eazy_inputs()
-except:
-    Warning('Could not add symlinks...might be OK.')
+# envpath = os.getenv('EAZYCODE')
+# if envpath is None:
+#     envpath = os.path.join(eazy.utils.path_to_eazy_data(), 'eazy-photoz')
+# print('EAZYCODE = '+envpath)
 
 # quiet numpy/astropy warnings
 import warnings
@@ -34,9 +64,6 @@ from astropy.utils.exceptions import AstropyWarning
 np.seterr(all='ignore')
 warnings.simplefilter('ignore', category=AstropyWarning)
 
-DIR_CONFIG = sys.argv[1]
-sys.path.insert(0, DIR_CONFIG)
-
 DET_NICKNAME =  sys.argv[2] #'LW_f277w-f356w-f444w'
 KERNEL = sys.argv[3] #'f444w'
 if 'SUPER' not in sys.argv[4]:
@@ -44,19 +71,19 @@ if 'SUPER' not in sys.argv[4]:
 else:
     APERSIZE = 'SUPER'
 TEMPLATES = sys.argv[5]
-ITERATE_ZP = eval(sys.argv[6])
+ITERATE_ZP = sys.argv[6].lower() in ('true', '1', 'yes', 't')
+# output names: standard keeps the historical names, other backends add their name after the template set
+TEMPLATE_TAG = TEMPLATES if BACKEND == 'standard' else f'{TEMPLATES}_{BACKEND}'
 
 from config import DIR_CATALOGS, DETECTION_GROUPS, TRANSLATE_FNAME, TARGET_ZP, \
                    FILTERS, MATCH_BAND, PROJECT, VERSION, OVERWRITE, \
                    EAZY_FLOOR, COVERAGE_USE, COV_NAME, COV_SEL_EAZY, \
                    SN_LIM_EAZY, SN_FILT_EAZY, COVERAGE2_USE, COV2_NAME, COV2_SEL_EAZY, \
                    NBANDS_USE, NBANDS_NAME, NBANDS_SEL_EAZY, NBANDS_NLIM_EAZY, \
-                   NBANDS2_USE, NBANDS2_NAME, NBANDS2_SEL_EAZY, NBANDS2_NLIM_EAZY, \
-                   MAG_PRIOR, PRIOR_FILE, PRIOR_FILTER
-try:
-    from config import ITERATE_ZP_LIKE_GABE
-except ImportError:
-    ITERATE_ZP_LIKE_GABE = False
+                   NBANDS2_USE, NBANDS2_NAME, NBANDS2_SEL_EAZY, NBANDS2_NLIM_EAZY
+
+ITERATE_ZP_LIKE_GABE = getattr(config, 'ITERATE_ZP_LIKE_GABE', False)
+MAG_PRIOR = getattr(config, 'MAG_PRIOR', False)
 
 DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
@@ -81,42 +108,52 @@ if ITERATE_ZP | ITERATE_ZP_LIKE_GABE:
 if ITERATE_ZP_LIKE_GABE: ITERATE_ZP = False
 
 catalog_path = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_CATALOG.fits")
-if EAZY_FLOOR: 
-    catalog = Table.read(catalog_path)
-
+catalog = Table.read(catalog_path)
+if EAZY_FLOOR:
     # set 5% error floor for sources with err<0.05*phot
     for col in catalog.colnames:
         if 'f_' in col:
             SN_mask = (catalog[col]/catalog[col.replace('f_','e_')]) > 20
             catalog[col.replace('f_','e_')][SN_mask] = catalog[col][SN_mask]/20
-    catalog_path = catalog_path.replace('.fits', '.ezinput.fits')
-    catalog.write(catalog_path, overwrite=True)
     params['SYS_ERR'] = 0
 
 else: params['SYS_ERR'] = 0.05
 
+# rewrite without the data_mask columns, so masked fluxes reach EAZY as NaN (eazy reads the stored values and
+# ignores '<col>.mask'); one file per template set and backend, since those runs can share a catalog concurrently
+catalog_path = catalog_path.replace('.fits', f'.{TEMPLATE_TAG}.ezinput.fits')
+catalog.write(catalog_path, overwrite=True)
+
 
 params['CATALOG_FILE'] = catalog_path
-params['MAIN_OUTPUT_FILE'] = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG.{TEMPLATES}.eazypy")
-zout_name = os.path.join(FULLDIR_CATALOGS, f'{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.zout.fits')
+params['MAIN_OUTPUT_FILE'] = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG.{TEMPLATE_TAG}.eazypy")
+zout_name = os.path.join(FULLDIR_CATALOGS, f'{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}.zout.fits')
 
 if MAG_PRIOR:
     params['APPLY_PRIOR'] = 'y'
+    PRIOR_FILE = getattr(config, 'PRIOR_FILE', 'F160W')
+    PRIOR_FILTER = getattr(config, 'PRIOR_FILTER', 'f160w')
+    if PRIOR_FILE.upper() == 'F160W':
+        params['PRIOR_FILE'] = f'templates/prior_F160W_TAO.dat'
+    elif PRIOR_FILE.upper() == 'K':
+        params['PRIOR_FILE'] = f'templates/prior_K_TAO.dat'
+    elif PRIOR_FILE.upper() == 'R':
+        params['PRIOR_FILE'] = f'templates/prior_R_extend.dat'
+    else:
+        raise ValueError(f'PRIOR_FILE {PRIOR_FILE.upper()} unknown; known: F160W, K, or R')
+    params['PRIOR_FILTER'] = int(tr.trans[f'f_{PRIOR_FILTER.lower()}'][1:])
 else:
     params['APPLY_PRIOR'] = 'n'
-if PRIOR_FILE.upper() == 'F160W':
-    params['PRIOR_FILE'] = f'templates/prior_F160W_TAO.dat'
-if PRIOR_FILE.upper() == 'K':
-    params['PRIOR_FILE'] = f'templates/prior_K_TAO.dat'
-if PRIOR_FILE.upper() == 'R':
-    params['PRIOR_FILE'] = f'templates/prior_R_extend.dat'
-params['PRIOR_FILTER'] = int(tr.trans[f'f_{PRIOR_FILTER.lower()}'][1:])
 params['PRIOR_ABZP'] = TARGET_ZP
 params['MW_EBV'] = 0.0
 params['CAT_HAS_EXTCORR'] = 'y'
 params['N_MIN_COLORS'] = 2
 params['Z_COLUMN'] = 'z_phot'
 params['USE_ZSPEC_FOR_REST'] = 'n'
+
+if BACKEND == 'jit':
+    EAZY_FIXES = getattr(config, 'EAZY_FIXES', False)
+    params['AUDIT_FIXES'] = 'y' if EAZY_FIXES else 'n'
 
 UBVJ_FILTERS = [153,154,155,161] # Maiz-Appellaniz & 2MASS
 
@@ -130,19 +167,22 @@ RF_FILTERS += [414, 415, 416] # synthetic ugi (Antwi-Danso+22)
 params['Z_MAX'] = 20. #30.
 params['Z_STEP'] = 0.005 #005
 
-if TEMPLATES == 'fsps_full':
-    params['TEMPLATES_FILE'] = 'templates/fsps_full/tweak_fsps_QSF_12_v3.param'
-elif TEMPLATES == 'sfhz':
-    params['TEMPLATES_FILE'] = 'templates/sfhz/carnall_sfhz_13.param'
-elif TEMPLATES == 'sfhz_blue':
-    params['TEMPLATES_FILE'] = 'templates/sfhz/blue_sfhz_13.param'
-elif TEMPLATES == 'sfhz_blue_agn':
-    params['TEMPLATES_FILE'] = 'templates/sfhz/agn_blue_sfhz_13.param'
-elif TEMPLATES == 'larson':
-    params['TEMPLATES_FILE'] = 'templates/LarsonTemp/newtemp_fsps_L22tweaked_v2.param'
-else:
-   print(f'{TEMPLATES} does not exist! Check Config.')
-   raise
+TEMPLATE_PARAM_FILES = {
+    'fsps_full': 'templates/fsps_full/tweak_fsps_QSF_12_v3.param',
+    'sfhz': 'templates/sfhz/carnall_sfhz_13.param',
+    'sfhz_blue': 'templates/sfhz/blue_sfhz_13.param',
+    'sfhz_blue_agn': 'templates/sfhz/agn_blue_sfhz_13.param',
+    'larson': 'templates/LarsonTemp/newtemp_fsps_L22tweaked_v2.param',
+}
+try:  # a config can add template sets or point a name at its own param file
+    from config import TEMPLATE_PARAM_FILES as _config_template_files
+    TEMPLATE_PARAM_FILES.update(_config_template_files)
+except ImportError:
+    pass
+if TEMPLATES not in TEMPLATE_PARAM_FILES:
+    raise ValueError(f'Template set {TEMPLATES} unknown; known: {sorted(TEMPLATE_PARAM_FILES)} (add it to TEMPLATE_PARAM_FILES in config)')
+params['TEMPLATES_FILE'] = TEMPLATE_PARAM_FILES[TEMPLATES]
+print(f'Templates: {TEMPLATES} -> {params["TEMPLATES_FILE"]}')
 
 params['VERBOSITY'] = 1
 
@@ -182,7 +222,7 @@ if OVERWRITE or not os.path.exists(zout_name):
         bright &= ez.cat['use_phot'] == 1
         ref_filter = ez.f_numbers[list(ez.flux_columns).index(f'f_{MATCH_BAND}')]
         zp_iter = 0
-        ez.fit_catalog(n_proc=8, selection=bright)
+        ez.fit_catalog(n_proc=8, selection=bright, **FIT_KWARGS)
 
         while zp_iter < 3:
             zp_iter += 1
@@ -201,7 +241,7 @@ if OVERWRITE or not os.path.exists(zout_name):
             for i in np.argsort(ez.lc):
                 print(f"{i:2} {ez.flux_columns[i].split('_')[0]:12} {ez.f_numbers[i]:3} {ez.zp[i]:.3f}")
 
-            _ = ez.fit_catalog(n_proc=8, selection=bright)
+            _ = ez.fit_catalog(n_proc=8, selection=bright, **FIT_KWARGS)
 
             _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=False, selection=bright,
                             update_templates=False)
@@ -217,7 +257,7 @@ if OVERWRITE or not os.path.exists(zout_name):
     # Full catalog
     sample = ez.idx # all
 
-    ez.fit_parallel(sample, n_proc=8, prior=MAG_PRIOR, beta_prior=False)
+    ez.fit_catalog(sample, n_proc=8, prior=MAG_PRIOR, beta_prior=False, **FIT_KWARGS)
 
     comp_sel = ez.cat['use_phot']==1
     if COVERAGE_USE and COV_SEL_EAZY:
@@ -233,10 +273,11 @@ if OVERWRITE or not os.path.exists(zout_name):
     else:
         comp_sel &= (ez.cat[f'faper_{SN_FILT_EAZY.upper()}']/ez.cat[f'eaper_{SN_FILT_EAZY.upper()}']) > SN_LIM_EAZY
 
-    ez.zphot_zspec(include_errors=False, zmax=np.nanmax(ez.cat['z_spec'])+1e-16, 
-                   selection=comp_sel, title=PROJECT.upper())
-    fig = plt.gcf()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.photoz-specz.pdf'))
+    if 'z_spec' in ez.cat.colnames: # no z_spec column when ZSPEC is None
+        ez.zphot_zspec(include_errors=False, zmax=np.nanmax(ez.cat['z_spec'])+1e-16,
+                       selection=comp_sel, title=PROJECT.upper())
+        fig = plt.gcf()
+        fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}.photoz-specz.pdf'))
 
 
 else:
@@ -245,6 +286,8 @@ else:
 
     pcat = Table.read(catalog_path).filled(-99)
     # pcat = Table(Table.read(catalog_path), masked=False)
+    if 'z_spec' not in pcat.colnames: # no z_spec column when ZSPEC is None: nothing to plot
+        sys.exit()
     ezcat = Table.read(zout_name).filled(-99)
     zbest = ezcat['z_phot']
     ZSPEC = ezcat['z_spec']
@@ -268,15 +311,15 @@ else:
                         selection=selection, min_zphot=0.02, 
                         zmin=0, zmax=np.nanmax(pcat['z_spec'])+1e-16)
     fig = plt.gcf()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}.photoz-specz.pdf'))
+    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}.photoz-specz.pdf'))
     del pcat
     del ezcat
     sys.exit()
 
 zout, hdu = ez.standard_output(rf_pad_width=0.5, rf_max_err=2, n_proc=2,
                                prior=MAG_PRIOR, beta_prior=False,
-                               UBVJ=UBVJ_FILTERS, 
-                               extra_rf_filters = RF_FILTERS)
+                               UBVJ=UBVJ_FILTERS,
+                               extra_rf_filters = RF_FILTERS, **FIT_KWARGS)
 
 ez.fit_phoenix_stars()
 star_coln = ['star_chi2', 'star_min_ix', 'star_min_chi2', 'star_min_chinu']
@@ -305,7 +348,13 @@ zout['u_v'] = u_v
 zout['v_j'] = v_j
 zout['uvj_class'] = clas
 
-zout['flag_eazy'] = np.where( (zout['z_phot']>0) & np.isfinite(zout['mass']) & (zout['z_phot_chi2'] < 300), 1, 0)
+eazy_ok = (zout['z_phot']>0) & np.isfinite(zout['mass']) & (zout['z_phot_chi2'] < 300)
+if 'z_ml_edge' in zout.colnames:
+    # the numba fork puts failed fits on a z-grid edge (z_phot = 0.01) instead of z_phot = -1, and flags them here
+    eazy_ok &= zout['z_ml_edge'] == 0
+zout['flag_eazy'] = np.where(eazy_ok, 1, 0)
+zout.meta['EZBACKND'] = BACKEND
+zout.meta['EZVERSN'] = str(eazy.__version__)
 
 zout.write(os.path.join(FULLDIR_CATALOGS, zout_name), overwrite=True)
 
@@ -357,7 +406,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
     ax.set(xlim=(0.1, 5), xlabel='Observed Wavelength ($\\mu$m)', ylabel=ylabel)
 
     fig.tight_layout()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
+    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_{fname}.pdf'))
 
 
 # 2. mod - obs vs. z, per band
@@ -410,7 +459,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         ax.text(0.65, 0.8, f'$\\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
 
     fig.tight_layout()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
+    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_{fname}.pdf'))
 
 
 
@@ -470,7 +519,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         ax.text(0.65, 0.8, f'$\\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
 
     fig.tight_layout()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_{fname}.pdf'))
+    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_{fname}.pdf'))
 
 # Basic properties
 
@@ -504,4 +553,4 @@ axes[3].set(xlabel=MATCH_BAND.upper())
 axes[3].semilogy()
 
 fig.tight_layout()
-fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATES}_properties_scatter.pdf'))
+fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_properties_scatter.pdf'))

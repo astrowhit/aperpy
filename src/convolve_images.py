@@ -2,6 +2,7 @@ import os, sys
 from astropy.io import fits
 import numpy as np
 import glob
+from band_files import has_band
 from astropy.convolution import convolve, convolve_fft
 from scipy.signal import fftconvolve
 import time
@@ -12,12 +13,18 @@ sys.path.insert(0, PATH_CONFIG)
 
 from config import DIR_OUTPUT, DIR_IMAGES, DIR_KERNELS, DIR_OUTPUT, FILTERS, USE_FFT_CONV,\
                    WHT_REPLACE, SKYEXT, IS_COMPRESSED, OVERWRITE
+try:
+    from config import CONV_MISSING_FRAC
+except ImportError:  # older configs predate this option
+    CONV_MISSING_FRAC = 0.05
 
 KERNEL = sys.argv[2]
 if SKYEXT == '':
     SCI_FILENAMES = list(glob.glob(DIR_IMAGES+f'/*_sci{SKYEXT}.fits*'))
 else:
     SCI_FILENAMES = list(glob.glob(DIR_OUTPUT+f'/*_sci{SKYEXT}.fits*'))
+# '.fits*' also matches backups such as 'sci.fits.gz.og'; keep only real FITS files
+SCI_FILENAMES = [f for f in SCI_FILENAMES if f.endswith(('.fits', '.fits.gz'))]
 
 if USE_FFT_CONV:
     # convolve_func = convolve_fft
@@ -38,11 +45,13 @@ for filename in SCI_FILENAMES:
     if SKYEXT == '':
         outsciname = outsciname.replace(DIR_IMAGES, DIR_OUTPUT)
         outwhtname = outwhtname.replace(DIR_IMAGES, DIR_OUTPUT)
-    
-    bands = [b for b in FILTERS if f'_{b}_' in os.path.basename(filename)]
+
+    # whole band token before '_sci...', any separators ('-f606w_', '_f606w_'); 'f606w' never matches 'f606wu'
+    stem = os.path.basename(filename).split(f'_sci{SKYEXT}.fits')[0]
+    bands = [b for b in FILTERS if has_band(stem, b)]
     if len(bands) != 1:
-        print(f'Expected exactly one configured band in filename {filename}, found {bands}! Check your config for requested bands!')
-        sys.exit(1)
+        raise ValueError(f'Expected exactly one configured band in filename {filename}, found {bands}.',
+                         'Check FILTERS in your config.')
     band = bands[0]
 
     fn_weight = filename.replace(DIR_OUTPUT, DIR_IMAGES).replace(WHT_REPLACE[0], WHT_REPLACE[1])
@@ -66,31 +75,37 @@ for filename in SCI_FILENAMES:
         print('  using kernel ', fn_kernel.split('/')[-1])
         kernel = fits.getdata(fn_kernel)
         kernel /= np.sum(kernel)
+        # Missing pixels (zero, negative or non-finite weight, non-finite science) enter the convolution as zeros:
+        # scipy's fftconvolve would spread a single NaN over the whole image. Zeros pull the science of nearby
+        # pixels towards 0 and inflate their weight, so a pixel is unusable if more than CONV_MISSING_FRAC of the
+        # absolute kernel weight falls on missing data (Labbe, PR #18), not only if it is missing itself.
+        hdul = fits.open(filename)
+        hdul_wht = fits.open(fn_weight)  # [-1]: the weight may sit in an extension
+        weight = hdul_wht[-1].data
+        missing = ~(np.isfinite(weight) & (weight > 0)) | ~np.isfinite(hdul[0].data)
+        abskernel = np.abs(kernel) / np.sum(np.abs(kernel))
+        unusable = missing | (convolve_func(missing.astype(np.float32), abskernel, **convolve_kwargs) > CONV_MISSING_FRAC)
+        print(f'  {np.sum(unusable & ~missing)} pixels next to missing data marked unusable')
 
         if sci_stale:
-            hdul = fits.open(filename)
             print('Running science image convolution...')
-            hdul[0].data = convolve_func(hdul[0].data, kernel, **convolve_kwargs).astype(np.float32)
+            hdul[0].data = convolve_func(np.where(missing, 0, hdul[0].data), kernel, **convolve_kwargs).astype(np.float32)
             print('convolved...')
-            hdul_wht = fits.open(fn_weight)
-            hdul[0].data[hdul_wht[0].data==0] = 0.
-            hdul_wht.close()
+            hdul[0].data[unusable] = 0.
             hdul.writeto(outsciname, overwrite=True)
             print('Wrote file to ', outsciname)
-            hdul.close()
         else:
             print(outsciname)
             print(f'{band.upper()} convolved science image exists, I will not overwrite')
+        hdul.close()
 
         if wht_stale:
-            hdul_wht = fits.open(fn_weight)
-            weight = hdul_wht[0].data
             print('Running weight image convolution...')
-            err = np.where(weight==0, 0, 1/np.sqrt(weight))
-            del weight
+            err = np.where(missing, 0, 1/np.sqrt(np.where(missing, 1, weight)))
+            del weight, missing
             err_conv = convolve_func(err, kernel, **convolve_kwargs).astype(np.float32)
             hdul_wht[0].data = np.where(err_conv==0, 0, 1./(err_conv**2))
-            hdul_wht[0].data[err==0] = 0.
+            hdul_wht[0].data[unusable] = 0.
             hdul_wht.writeto(outwhtname, overwrite=True)
             print('Wrote weight file to ', outwhtname)
             del err
@@ -99,6 +114,8 @@ for filename in SCI_FILENAMES:
         else:
             print(outwhtname)
             print(f'{band.upper()} convolved weight image exists, I will not overwrite')
+            del weight, missing
+            hdul_wht.close()
 
         print(f'Finished in {time.time()-tstart:2.2f}s')
 

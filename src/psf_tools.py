@@ -24,6 +24,10 @@ import astropy.units as u
 import re
 import os
 import glob
+try:  # run from src/ (pipeline scripts) or with src/ on sys.path
+    from band_files import find_band_file
+except ImportError:  # imported as a package module, e.g. 'from src.webb_tools import psf_cog'
+    from .band_files import find_band_file
 
 import numpy as np
 
@@ -294,7 +298,8 @@ def get_filename(imagedir, filt, skyext=''):
     #     field = 'uncover_v6.0'
 
 
-    filename = glob.glob(os.path.join(imagedir, f'*{filt}*sci*{skyext}.fits.gz'))[0]
+    # whole band token ('f606w' never matches an 'f606wu' image), any separators
+    filename = find_band_file(imagedir, filt, f'sci{skyext}')
     # filename = field+'_abell2744clu_'+filt+add+'_bcgs_sci.fits.gz'
     starname = filename.replace('.fits','')+'_star_cat.fits'
 
@@ -303,9 +308,14 @@ def get_filename(imagedir, filt, skyext=''):
 
 def find_stars(filename=None, block_size=5, npeaks=1000, size=15, radii=[0.5,1.,2.,4.,7.5], range=[1.2,4], mag_lim = 24.0,
                threshold_min = -0.5, threshold_max = 10, threshold_mode=[-0.2,0.2], shift_lim=2, zp=28.9, instars=None,
-               exclude_positions=None, showme=True, label='', outdir='./', plotdir='./'):
-
-    filt=re.search('[Ff][0-9][0-9][0-9][a-z]*[-_]',filename).group()[:-1]
+               exclude_positions=None, showme=True, label='', outdir='./', plotdir='./', filt=None):
+    # filt: band name, used for the output '{filt}_star_cat.fits'. Pass it (make_psfs.py does); without it the band
+    # is read from the file name: the first whole token like f444w, f150w2, f606wu (any separators around it)
+    if filt is None:
+        rs = re.search(r'(?<![a-z0-9])f\d{3,4}[a-z]{1,2}\d?(?![a-z0-9])', os.path.basename(filename), re.IGNORECASE)
+        if not rs:
+            raise ValueError(f"no filter name found in '{os.path.basename(filename)}': pass filt=")
+        filt = rs.group(0).lower()
     print(filt)
 
     img, hdr = fits.getdata(filename, header=True)
@@ -620,16 +630,26 @@ class PSF():
             # self.cat.pprint_all()
 
 
-    def stack(self,sigma=3,maxiters=1):
+    def stack(self,sigma=3,maxiters=1,core_radius=4):
         iok = np.where(self.ok)[0]
+        print(f'NUMBER OF OK STAMPS: {len(iok)}')
 
         norm = self.cat['phot'][iok]
-        data = self.data_orig[iok].copy()
+        data = self.data[iok].copy() # the centered stamps; data_orig is cut around the peak pixel, up to ~0.9 px off
         for i in np.arange(len(data)): data[i] = data[i]/norm[i]
 
+        print(f'NUMBER OF > 0 PIXELS IN PCUBE: {np.sum(data > 0)}')
         stack, lo, hi, clipped = sigma_clip_3d(data,sigma=sigma,axis=0,maxiters=maxiters)
+        # no clipping within core_radius (px): there the star-to-star scatter comes from sub-pixel phase and
+        # interpolation, not outliers, so clipping it selects stars by phase (Labbe, PR #20)
+        yy, xx = np.indices(data.shape[1:]) - self.c0
+        core = np.hypot(xx, yy) < core_radius
+        clipped.mask[:, core] = data.mask[:, core]
+        stack = np.mean(clipped, axis=0)
 
         self.clipped = clipped
+
+        print(f'NUMBER OF > 0 PIXELS IN STACK: {np.sum(stack > 0)}')
        # self.clipped[~np.isfinite(self.clipped)] = 0
 
         # print('-',len(self.ok[self.ok]))
@@ -1011,10 +1031,12 @@ def renorm_psf(psfmodel, filt, fov=4.04, pixscl=0.04, dir_config=None):
     from webb_tools import get_ee
     import scipy.interpolate
 
-    ee_tab = get_ee(filt, dir_config)
-    intr = scipy.interpolate.interp1d(ee_tab['aper_radius'], ee_tab[filt],
+    ee_tab, ee_col = get_ee(filt, dir_config)
+    if ee_tab is None:
+        raise ValueError(f'No encircled-energy table for {filt}')
+    intr = scipy.interpolate.interp1d(ee_tab['aper_radius'], ee_tab[ee_col],
                                       fill_value='extrapolate')
-    encircled = intr(2.0)
+    encircled = intr(2.0) # EE within 2" radius
 
     # filt = filt.upper()
 
