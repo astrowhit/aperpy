@@ -9,8 +9,65 @@ from astropy.modeling.fitting import LevMarLSQFitter
 from astropy.stats import sigma_clipped_stats
 from astropy.nddata import block_reduce
 from skimage.filters import threshold_multiotsu
+from astropy.convolution import Gaussian2DKernel, Tophat2DKernel
+from scipy.ndimage import convolve, convolve1d
+import hashlib
 
 import sys
+
+
+def detection_kernel(params):
+    """The detection filter of source_extract.py (sep.extract filter_kernel), from DETECTION_PARAMS.
+
+    kerneltype 'gauss' (default): Gaussian2DKernel with x_stddev = kernelfwhm / 2.35; 'tophat': Tophat2DKernel with
+    radius = kernelfwhm; kernelsize, if given, sets the array size. Sampled at pixel centres (factor = 1).
+    """
+    kerneltype = params.get('kerneltype', 'gauss')
+    kw = {'factor': 1}
+    if kerneltype == 'gauss':
+        func = Gaussian2DKernel
+        kw['x_stddev'] = params['kernelfwhm'] / 2.35
+    elif kerneltype == 'tophat':
+        func = Tophat2DKernel
+        kw['radius'] = params['kernelfwhm']
+    else:
+        raise ValueError(f"DETECTION_PARAMS kerneltype {kerneltype!r}: expected 'gauss' or 'tophat'")
+    if 'kernelsize' in params:
+        kw['x_size'] = kw['y_size'] = params['kernelsize']
+    return np.array(func(**kw))
+
+
+def kernel_tag(kernel):
+    """Short identifier of a smoothing kernel for FITS headers ('none' without one): shape and a hash of the values."""
+    if kernel is None:
+        return 'none'
+    k = np.ascontiguousarray(kernel, dtype=np.float64)
+    return f'{k.shape[0]}x{k.shape[1]}-{hashlib.sha1(k.tobytes()).hexdigest()[:12]}'
+
+
+def smooth_snr(snr, covered, kernel):
+    """Smooth an S/N image with `kernel` and keep its noise level: conv(snr, K) / sqrt(conv(covered, K^2)).
+
+    For uncorrelated noise of std s, the result has std s everywhere, also near coverage edges, where only covered
+    pixels count (any remaining difference, e.g. from correlated noise, is taken out by the per-region noise fit).
+    Pixels outside `covered` are 0. The kernel's normalization does not matter. A separable kernel (the Gaussian) is
+    applied as two 1D convolutions.
+    """
+    x = np.where(covered, snr, 0).astype(np.float32)
+    c = covered.astype(np.float32)
+    kernel = np.asarray(kernel, dtype=np.float64)
+    u, s, vt = np.linalg.svd(kernel)
+    if s[1:].max(initial=0.) <= 1e-6 * s[0]:          # rank 1: kernel = outer(kc, kr)
+        kc, kr = u[:, 0] * np.sqrt(s[0]), vt[0] * np.sqrt(s[0])
+        sep_conv = lambda a, k0, k1: convolve1d(convolve1d(a, k0, axis=0, mode='constant'), k1, axis=1,
+                                               mode='constant')
+        num = sep_conv(x, kc, kr)
+        var = sep_conv(c, kc**2, kr**2)
+    else:
+        num, var = convolve(x, kernel, mode='constant'), convolve(c, kernel**2, mode='constant')
+    del x, c
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return np.where(covered & (var > 0), num / np.sqrt(var), 0.).astype(np.float32)
 
 # chi-mean, noise-equalized, stack
 def simple_chi_mean(bands, outname, science_fnames, weight_fnames, is_compressed=True):
@@ -44,10 +101,10 @@ def simple_chi_mean(bands, outname, science_fnames, weight_fnames, is_compressed
         chiout += '.gz'
     fits.PrimaryHDU(data=img.astype(np.float32), header=head).writeto(chiout, overwrite=True)
 
-def z7_opt_weighting(pivots):
-    lya_obs = 1215.67 * (1+7)
-    weights = np.ones_like(pivots)
-    weights[pivots < lya_obs] = 0.
+def opt_stack_weighting(pivots):
+    # placeholder for possible more complex function?
+    weights = np.full_like(pivots, 1e-3)
+    weights[pivots > 1e4] = 1.
     return weights
     
 
@@ -64,15 +121,17 @@ def noise_equalized(bands, outname, science_fnames, weight_fnames,
         from webb_tools import get_pivots
         filter_pwav = get_pivots(bands, dir_config, translate_fname)
 
-        # red fnu SED slope (= "opt" stack)
-        if weighting == 'red':
-            weighting_func = z7_opt_weighting
+        # "opt" stack
+        if weighting == 'opt':
+            weighting_func = opt_stack_weighting
         else:
             raise RuntimeError(f'{weighting} weighting not implemented! Edit code at your own risk...')
 
         hb = weighting_func(np.array(list(filter_pwav.values())))
 
     assert len(hb) == len(bands), 'Number of bands and weights are unequal!'
+    if hb.sum() == 0:
+        raise ValueError('At least one filter needs weight!')
 
     avgout = f'{outname}_optavg.fits'
     errout = f'{outname}_opterr.fits'
@@ -116,9 +175,10 @@ def noise_equalized(bands, outname, science_fnames, weight_fnames,
             del raw_img
             del wht
 
-    optavg = np.where(bot==0., 0., top / bot)
-    opterr = np.sqrt(np.where(bot<=0, 0., 1. / bot))
-    comb = optavg / opterr # signal / noise
+    with np.errstate(divide='ignore', invalid='ignore'):
+        optavg = np.where(bot==0., 0., top / bot)
+        opterr = np.sqrt(np.where(bot<=0, 0., 1. / bot))
+        comb = optavg / opterr # signal / noise
     del top
     del bot
 
@@ -199,11 +259,14 @@ def p_dist_pos_chi_mean(x, amplitude=1, N=6):
 
 
 def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', nreg=3, 
-                    positive_only=False, is_compressed=True, save_reg=False, save_plots=True, 
-                    overwrite=False):
+                    positive_only=False, is_compressed=True, save_reg=False, save_plots=True,
+                    overwrite=False, smooth_kernel=None):
     # positive_only: clip each band's S/N at 0 before squaring, so negative pixels (noise or artifacts) never add
     # to the detection signal; the image is standardized with the matching noise moments (chi_mean_moments).
-    # The output header records the mode (CHIPOS); an existing image made in the other mode is rebuilt.
+    # smooth_kernel: smooth each band's S/N image with this kernel (detection_kernel(DETECTION_PARAMS)) before
+    # stacking, which raises faint, extended signal above the noise before it is squared; the per-region noise fit
+    # then runs on the smoothed image. source_extract.py does not filter such an image again.
+    # The output header records both choices (CHIPOS, CHISMTH); an existing image made otherwise is rebuilt.
 
     plotpath = os.path.join(outpath, 'detection_figures/')
     if save_plots:
@@ -218,10 +281,15 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', n
 
     out_files = [chiout, nout]
     mode = 'positive-only chi-mean' if positive_only else 'chi-mean'
+    if smooth_kernel is not None:
+        mode += f' (S/N smoothed per band, kernel {kernel_tag(smooth_kernel)})'
     reuse = not overwrite and all(os.path.exists(path) for path in out_files)
-    if reuse and bool(fits.getheader(chiout).get('CHIPOS', False)) != positive_only:
-        print(f'Existing detection image {os.path.basename(chiout)} was not made as a {mode} image: remaking it.')
-        reuse = False
+    if reuse:
+        h = fits.getheader(chiout)
+        if (bool(h.get('CHIPOS', False)) != bool(positive_only)
+                or h.get('CHISMTH', 'none') != kernel_tag(smooth_kernel)):
+            print(f'Existing detection image {os.path.basename(chiout)} was not made as a {mode} image: remaking it.')
+            reuse = False
     if reuse:
         print(f'{mode.capitalize()} detection image already exists, I will not remake.\n'
               'Check OVERWRITE param in config if this is not the desired effect.')
@@ -267,14 +335,21 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', n
 
             # scale noise regions to have gaussian noise
             print('Scaling noise regions...')
-            rms = np.where((wht==0) | np.isnan(wht), np.inf, 1./np.sqrt(wht))
+            with np.errstate(divide='ignore', invalid='ignore'):
+                rms = np.where((wht==0) | np.isnan(wht), np.inf, 1./np.sqrt(wht))
             del wht
             rms_norm_value = np.min(rms[regions!=0])
             rms_norm = rms / rms_norm_value
+            del rms
 
-            sci = fits.getdata(fn_sci)    
+            sci = fits.getdata(fn_sci)
             sci_norm = sci / rms_norm
             del sci
+            # pixels with data in this band: nonzero weight (region != 0) and a finite science value. A NaN
+            # science pixel counts as missing (S/N 0, not in n), so the pixel uses the other bands
+            covered = (regions != 0) & np.isfinite(sci_norm)
+            if smooth_kernel is not None:
+                sci_norm = smooth_snr(sci_norm, covered, smooth_kernel)    # noise level kept
 
             corr_ratio_rms_list = []
             fig1, axes = plt.subplots(nreg, 1)
@@ -309,29 +384,29 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', n
             if save_plots:
                 fig1.savefig(os.path.join(plotpath,f'{band}_gaussian_noise_regions.pdf'))
 
-            del sci_norm
             del rms_norm
 
+            # per-band S/N for the chi-mean image: sci_norm (= sci / rms * rms_norm_value, smoothed or not) divided by
+            # the fitted noise of its region, i.e. sci / (rms * corr_ratio_rms); 0 where the band has no data
+            raw_img = np.zeros_like(sci_norm)
             for i_noise_reg in range(1,nreg+1):
                 m = regions == i_noise_reg
-                rms[m] *= corr_ratio_rms_list[i_noise_reg - 1]
-
-
-            # build chi-mean image
-            raw_img = fits.getdata(fn_sci)
-            wht = fits.getdata(fn_wht)
-            raw_img = raw_img / rms                         # per-band S/N
+                raw_img[m] = sci_norm[m] / (float(corr_ratio_rms_list[i_noise_reg - 1]) * rms_norm_value)
+            raw_img[~covered] = 0.
+            del sci_norm
+            
             if positive_only:
-                raw_img = np.maximum(raw_img, 0.)           # NaN stays NaN
+                raw_img = np.maximum(raw_img, 0.)
+
             raw_img = raw_img**2
             if i == 0:
                 img = raw_img
-                n = (wht != 0).astype(int)
+                n = covered.astype(int)
             else:
                 img += raw_img
-                n += (wht != 0).astype(int)
+                n += covered.astype(int)
             del raw_img
-            del wht
+            del covered
 
             print(f'{band.upper()} added in {time.time()-tstart:2.2f}s')
 
@@ -344,6 +419,7 @@ def scaled_chi_mean(bands, outname, science_fnames, weight_fnames, outpath='', n
             img[m] = (img[m] - mean) / sd
 
         head['CHIPOS'] = (bool(positive_only), 'chi-mean of max(S/N, 0) per band')
+        head['CHISMTH'] = (kernel_tag(smooth_kernel), 'S/N smoothed per band with this kernel, or none')
         fits.PrimaryHDU(data=img.astype(np.float32), header=head).writeto(chiout, overwrite=True)
         fits.PrimaryHDU(data=n, header=head).writeto(nout, overwrite=True)
 
@@ -413,7 +489,10 @@ if __name__ == "__main__":
                   f'Assuming {weighting}!')
         else:
             weighting = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['weighting']
-        from config import TRANSLATE_FNAME
+        try:
+            from config import TRANSLATE_FNAME
+        except ImportError:
+            TRANSLATE_FNAME = 'None'
         noise_equalized(bands, os.path.join(outpath, f'{DET_NICKNAME}'),
                         science_fnames=science_fnames,
                         weight_fnames=weight_fnames,
@@ -432,11 +511,19 @@ if __name__ == "__main__":
             nreg = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['n_regions']
 
         if 'positive_only' not in DETECTION_GROUPS[DET_NICKNAME.split('_')[0]].keys():
-            positive_only = True
+            positive_only = False
             print(f'WARNING: No positive_only check for {DET_TYPE} detection. '
                   f'Assuming False!')
         else:
             positive_only = bool(DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['positive_only'])
+
+        if 'smooth' not in DETECTION_GROUPS[DET_NICKNAME.split('_')[0]].keys():
+            smooth_kernel = None
+            print(f'WARNING: No pre-smoothing check for {DET_TYPE} detection. '
+                  f'Assuming None!')
+        else:
+            from config import DETECTION_PARAMS
+            smooth_kernel = detection_kernel(DETECTION_PARAMS)
 
         scaled_chi_mean(bands, os.path.join(outpath, f'{DET_NICKNAME}'),
                         science_fnames=science_fnames,
@@ -444,7 +531,8 @@ if __name__ == "__main__":
                         nreg=nreg, outpath=outpath,
                         is_compressed=IS_COMPRESSED,
                         overwrite=OVERWRITE,
-                        positive_only=positive_only)
+                        positive_only=positive_only,
+                        smooth_kernel=smooth_kernel)
 
     else:
         sys.exit('Other detection choices are deprecated! Edit code at your own risk...')

@@ -12,7 +12,7 @@ KERNELS = {}
 KERNELS['f444w'] = 'regularization'
 
 DETECTION_PARAMS = dict(
-    thresh =  1.2,
+    thresh = 1.0,
     minarea = 3,
     kernelfwhm = 3.5,
     deblend_nthresh = 64,
@@ -25,7 +25,7 @@ PHOT_APER = [0.2, 0.32, 0.48, 0.7, 1.0, 1.4] # diameter in arcsec
 PHOT_AUTOPARAMS = 2.5, 1.0 # Kron-scaling radius, minimum kron factor
 PHOT_FLUXRADIUS = 0.5, 0.6 # FLUX_RADIUS at 50% and 60% of flux (always keep 0.5!)
 PHOT_KRONPARAM = 6.0 # SE hardcodes this as 6.0
-PHOT_USEMASK = True # masks out neighbors when measuring kron, auto fluxes, flux radius and circular apertures
+PHOT_USEMASK = True # masks out neighbors when measuring kron, auto fluxes, and flux radius (yes circ apers?)
 PHOT_USEMASK_APER = True # use the masked circular (colour) apertures too; False = unmasked, as UNCOVER <= v5.4.1 (PHOT_USEMASK if unset)
 FLAG_CLEANED = True # flag sources that would be cleaned by SEP
 USE_CLEANED = True # remove flag_clean=1 sources from use_phot
@@ -45,13 +45,13 @@ SCI_APER = 0.32 # set to the aperture size you expect to use most
 MAKE_SCIREADY_ALL = True # make aperture corrected catalogs for all apertures
 
 ### DIRECTORIES
-PROJECT = 'MINERVA-UDS'
+PROJECT = 'MINERVA-COSMOS'
 SURVEY = PROJECT.split('-')[0]
 FIELD = PROJECT.split('-')[1]
 REDUCTION = 'grizli'
-VERSION = 'test2'
-XCAT_VERSION = 'n3.0_v1.3'
-DRIVE = f'/Volumes/SanDisk3/{SURVEY}/'
+VERSION = 'n3.0_v2.0'
+XCAT_VERSION = None
+DRIVE = f'/Volumes/SanDisk4/{SURVEY}/'
 WORKING_DIR = f'{DRIVE}{FIELD}/{VERSION}'
 DIR_IMAGES = os.path.join(WORKING_DIR, 'external/')
 DIR_OUTPUT = os.path.join(WORKING_DIR, 'output/')
@@ -97,14 +97,13 @@ BLOCK_SIZE = 4 # pixels
 BACKPARAMS = dict(bw=128, bh=128, fw=3, fh=3, maskthresh=1, fthresh=0.)
 BACKTYPE = 'var'
 
-FILTERS_UVIS = []
-FILTERS_ACS = ['F435W','F606W','F775W','F814W','F850LP']
+FILTERS_UVIS = ['F275WU','F336WU']
+FILTERS_ACS = ['F435W','F475W','F606W','F814W','F850LP']
 FILTERS_WFC = ['F098M','F105W','F125W','F140W','F160W']
 HST_FILTERS = FILTERS_UVIS + FILTERS_ACS + FILTERS_WFC
 
-SW_FILTERS = ['F090W','F115W','F140M','F150W','F162M','F182M','F200W','F210M']
-LW_FILTERS = ['F250M','F277W','F300M','F335M','F356W','F360M','F410M','F430M',
-              'F444W','F460M','F480M']
+SW_FILTERS = ['F070W','F090W','F115W','F140M','F150W','F162M','F182M','F200W','F210M']
+LW_FILTERS = ['F250M','F277W','F300M','F335M','F356W','F360M','F410M','F430M','F444W','F460M','F480M']
 FILTERS_NIRISS = []
 
 WEBB_FILTERS = SW_FILTERS + LW_FILTERS + FILTERS_NIRISS
@@ -112,26 +111,35 @@ WEBB_FILTERS = SW_FILTERS + LW_FILTERS + FILTERS_NIRISS
 FILTERS = HST_FILTERS + WEBB_FILTERS
 FILTERS = [filt.lower() for filt in FILTERS]
 
+WFC_CORR = True # correction for count-rate non-linearity in WFC3 IR data
+
 ### DETECTION COADD # use '-' in nicknames, NOT '_'
 DETECTION_GROUPS = {
-                    'ACS+WEBB':{},
-                    'LW':{}
+                    'WEBB':{},
+                    # 'ACS+WEBB':{},
+                    # 'LW':{}
                     }
 
-CHI_MEAN_FILTS = [filt for filt in FILTERS if filt.upper() not in FILTERS_WFC]
+DET_FILTS = ['f090w', 'f115w', 'f140m', 'f150w', 'f162m', 'f182m', 'f200w', 'f210m',
+             'f250m', 'f277w', 'f300m', 'f356w', 'f360m', 'f410m', 'f444w', 'f460m']
+DETECTION_GROUPS['WEBB']['filters'] = tuple(DET_FILTS)
+DETECTION_GROUPS['WEBB']['method'] = 'noise-equal'
 
-DETECTION_GROUPS['ACS+WEBB']['filters'] = tuple(CHI_MEAN_FILTS)
-DETECTION_GROUPS['ACS+WEBB']['method'] = 'chi-mean'
-DETECTION_GROUPS['ACS+WEBB']['n_regions'] = 3
-DETECTION_GROUPS['ACS+WEBB']['positive_only'] = True
+# CHI_MEAN_FILTS = [filt for filt in FILTERS if filt.upper() not in FILTERS_WFC]
+# DETECTION_GROUPS['ACS+WEBB']['filters'] = tuple(CHI_MEAN_FILTS)
+# DETECTION_GROUPS['ACS+WEBB']['method'] = 'chi-mean'
+# DETECTION_GROUPS['ACS+WEBB']['n_regions'] = 3
+# DETECTION_GROUPS['ACS+WEBB']['positive_only'] = True
+# DETECTION_GROUPS['ACS+WEBB']['smooth'] = True
 
-DETECTION_GROUPS['LW']['filters'] = ('f277w', 'f356w', 'f444w')
-DETECTION_GROUPS['LW']['method'] = 'noise-equal'
+# DETECTION_GROUPS['LW']['filters'] = ('f277w', 'f356w', 'f444w')
+# DETECTION_GROUPS['LW']['method'] = 'noise-equal'
 
 USE_COMBINED_KRON_IMAGE = True   # uses a REF_BAND PSF-matched NE image for kron radius/flux + flux radius
 KRON_COMBINED_BANDS = {}
-KRON_COMBINED_BANDS['ACS+WEBB'] = tuple(CHI_MEAN_FILTS)
-KRON_COMBINED_BANDS['LW'] = ('f277w', 'f356w', 'f444w')
+KRON_COMBINED_BANDS['WEBB'] = tuple(DET_FILTS)
+# KRON_COMBINED_BANDS['ACS+WEBB'] = tuple(CHI_MEAN_FILTS)
+# KRON_COMBINED_BANDS['LW'] = ('f277w', 'f356w', 'f444w')
 KRON_ZPT = 28.9 # I hope it's the same as all of your combined mosaics!
 KRON_MASKBLENDS = True # if True, mask large Kron radii for blended sources
 KRON_SUBAPER_MAX = 2.0 # aperture to substitute for sources with unreliable Kron when color aper is 1.4"
@@ -141,12 +149,13 @@ KRON_SUBAPER_MAX = 2.0 # aperture to substitute for sources with unreliable Kron
 KRON_BADKRON_RULE = 'subaper'
 # also treat a source as a blend if more than this fraction of its circularised Kron aperture lies on other segments,
 # touching or not ('subaper' only; dominance is then tested against those segments too). None = off.
-KRON_OVERLAP_FRAC = None
+KRON_OVERLAP_FRAC = 0.05
 
 ### ABC-KRON TOTAL-FLUX CORRECTION (optional; src/abckron_totcor.py, https://github.com/ivolabbe/abckron)
-USE_ABCKRON = False      # after make_supercatalog.py, write <SUPER catalog>_ABCKRON.fits with tot_cor_abc
-ABCKRON_APPLY = 'none'   # 'none': only add tot_cor_abc; 'rescale': f_X, e_X <- f_X, e_X / tot_cor * tot_cor_abc
-ABCKRON_MODEL = None     # calibrated ABC-Kron model (JSON); None: calibrate the field first (cached)
+USE_ABCKRON = True # after make_supercatalog.py, write <SUPER catalog>_abckron.fits with tot_cor_abc
+ABCKRON_APPLY = 'rescale' # 'none': only add tot_cor_abc; 'rescale': f_X, e_X <- f_X, e_X / tot_cor * tot_cor_abc
+ABCKRON_N_INJECT = 400000 # number of injected sources used to create ABC-Kron model
+ABCKRON_MODEL = None # calibrated ABC-Kron model (JSON); None: calibrate the field first (cached)
 
 DETECTION_NICKNAMES = []
 for nickname in DETECTION_GROUPS:
@@ -162,13 +171,17 @@ for group in DETECTION_GROUPS:
         path = glob.glob(f'{DIR_IMAGES}*{filt}*sci.fits*')[0]
         DETECTION_IMAGES[filt] = path
 
-ID_FLOOR = 1000000 # value to add to all IDs
+ID_FLOOR = 2000000 # value to add to all IDs
 # zero if you want to leave them untouched, will not work with XCAT below
 ### CROSSMATCH to old ID versions
-XCAT_FILENAMES_MAIN = {
-                       'ACS+WEBB': f'{DRIVE}/{FIELD}/{XCAT_VERSION}/catalogs/ACS+WEBB_chi-mean/f444w/{PROJECT}_{XCAT_VERSION}_ACS+WEBB_Kf444w_SUPER_CATALOG.fits',
-                       'LW': f'{DRIVE}/{FIELD}/{XCAT_VERSION}/catalogs/LW_f277w-f356w-f444w_noise-equal/f444w/{PROJECT}_{XCAT_VERSION}_LW_Kf444w_SUPER_CATALOG.fits'
-                       }
+if XCAT_VERSION is None:
+    XCAT_FILENAMES_MAIN = None
+else:
+    XCAT_FILENAMES_MAIN = {
+                           'WEBB': f'{DRIVE}/{FIELD}/{XCAT_VERSION}/catalogs/WEBB_noise-equal/f444w/{PROJECT}_{XCAT_VERSION}_WEBB_Kf444w_SUPER_CATALOG.fits',
+                           # 'ACS+WEBB': f'{DRIVE}/{FIELD}/{XCAT_VERSION}/catalogs/ACS+WEBB_chi-mean/f444w/{PROJECT}_{XCAT_VERSION}_ACS+WEBB_Kf444w_SUPER_CATALOG.fits',
+                           # 'LW': f'{DRIVE}/{FIELD}/{XCAT_VERSION}/catalogs/LW_f277w-f356w-f444w_noise-equal/f444w/{PROJECT}_{XCAT_VERSION}_LW_Kf444w_SUPER_CATALOG.fits'
+                          }
 XCAT_NAME_MAIN = 'id' # column to include, name to use
 XCAT_RAD_MAIN = 0.08
 
@@ -211,34 +224,46 @@ for filt in FILTERS:
     PHOT_ZP[filt] = 28.9
 
     PSF_DICT['cutout_size'][filt] = 4
-    PSF_DICT['range'][filt] = [1.2,3]
+    PSF_DICT['range'][filt] = [1.2, 3]
     PSF_DICT['threshold_max'][filt] = 10
     PSF_DICT['mag_lim'][filt] = 24.0
     PSF_DICT['snr_lim'][filt] = 1000
     PSF_DICT['sigma'][filt] = 2.8
     PSF_DICT['npeaks'][filt] = 1000
-    PSF_DICT['aper_scale'][filt] = 0.04/PIXEL_SCALE
+    PSF_DICT['aper_scale'][filt] = 0.04 / PIXEL_SCALE
 
     if filt == 'f160w':
-        PSF_DICT['range'][filt] = [1.2,3.5]
+        PSF_DICT['range'][filt] = [1.2, 3.5]
     
     if filt == 'f140w':
-        PSF_DICT['range'][filt] = [2.5,4]
+        PSF_DICT['range'][filt] = [2.5, 4]
     
     if filt == 'f606w':
         PSF_DICT['npeaks'][filt] = 2000
+
+    if filt == 'f336wu':
+        PSF_DICT['mag_lim'][filt] = 26
+        PSF_DICT['range'][filt] = [0, 2]
+        PSF_DICT['radii'][filt] = [0.5, 1, 4, 8, 10]
+        PSF_DICT['sigma'][filt] = 2.5
+
+    if filt == 'f275wu':
+        PSF_DICT['mag_lim'][filt] = 26
+        PSF_DICT['range'][filt] = [1.5, 3]
+        PSF_DICT['radii'][filt] = [0.5, 1., 1.5, 2., 4.]
+        PSF_DICT['sigma'][filt] = 2.5
 
     PSF_DICT['method'][filt] = 'regz'
     if filt.upper() in FILTERS_WFC:
         PSF_DICT['lambda'][filt] = 3e-5
         PSF_DICT['penalty'][filt] = 'laplacian'
-    elif filt in ['f430m', 'f460m', 'f480m']:
+    elif filt in ['f430m', 'f460m', 'f470n', 'f480m']:
         PSF_DICT['lambda'][filt] = 3e-5
         PSF_DICT['penalty'][filt] = 'laplacian'
     else:
-        PSF_DICT['lambda'][filt] = 1e-4#3e-3
+        PSF_DICT['lambda'][filt] = 1e-4 # 3e-3
         PSF_DICT['penalty'][filt] = 'laplacian'
-    PSF_DICT['oversample'][filt] = 1#3
+    PSF_DICT['oversample'][filt] = 1 # 3
     PSF_DICT['alpha'][filt] = 0.2
     PSF_DICT['beta'][filt] = 0.59
 
@@ -249,20 +274,19 @@ ITERATE_ZP = True
 # EXPERTS ONLY
 ITERATE_ZP_LIKE_GABE = False
 EAZY_FLOOR = False
-MAG_PRIOR = False # use the eazy magnitude prior; off by default (False if unset)
+MAG_PRIOR = True # use the eazy magnitude prior; off by default (False if unset)
 PRIOR_FILE = 'F160W' # eazy prior template filter (F160W, K, R); read only if MAG_PRIOR
 PRIOR_FILTER = 'f160w' # filter to use with magnitude prior; read only if MAG_PRIOR
-TEMPLATE_SETS = ['larson', ] #['larson','sfhz_blue_agn','sfhz']
 # EAZY backends to run: 'standard' (eazy-py as installed) and/or 'jit' (T. Harvey's numba fork of eazy-py).
 # Each backend writes its own outputs; 'jit' adds '_jit' after the template set in every file name.
 EAZY_BACKENDS = ['standard',] # ['standard', 'jit'] (['standard'] if unset)
 EAZY_JIT_PATH = None # directories put first on sys.path for 'jit' (fork checkout, numba site dir); None = fork installed
 EAZY_JIT_THREADS = None # numba threads for 'jit'; None = all cores (overrides a pipeline-wide NUMBA_NUM_THREADS=1)
-EAZY_APERS = ['SUPER',] #,0.20]
+EAZY_FIXES = False # Turn on T. Harvey's EAzY fixes
+TEMPLATE_SETS = ['larson', 'sfhz_blue_agn']
+EAZY_APERS = ['SUPER',]#,0.20]
 SN_LIM_EAZY = 5 # S/N cutoff for comparing EAzY photo-z to spec-z
 SN_FILT_EAZY = 'kron' # filter to check for S/N cutoff
-
-
 
 ### AREA CALCULATIONS (for e.g. GAIA query)
 FNAME = glob.glob(f'{DIR_IMAGES}*{MATCH_BAND.lower()}*sci.fits*')[0]
@@ -314,7 +338,6 @@ GAIA_XMATCH_RADIUS = 0.6*u.arcsec
 EXTERNALSTARS_USE = False
 FN_EXTERNALSTARS = f'/Users/secutler/Documents/{SURVEY}/{FIELD.lower()}/{FIELD.lower()}_3dhst_stars.fits'
 EXTERNALSTARS_XMATCH_RADIUS = 1*u.arcsec
-
 
 # COVERAGE FLAGS (flag sources with no coverage in certain bands)
 COVERAGE_USE = True
@@ -375,7 +398,11 @@ FILTERS_TO_SKIP = []
 BP_USE = True
 BP_FLUXRATIO = (0.7, 0.32)
 BP_FLUXRATIO_RANGE = (0, 1.1)
-BP_FILT = {'LW':'f444w','ACS+WEBB':'f444w'}
+BP_FILT = {
+           'WEBB':'f444w',
+        #    'LW':'f444w',
+        #    'ACS+WEBB':'f444w'
+           }
 BP_MAGLIMIT = 26.
 BP_APERSIZE = 0.7
 

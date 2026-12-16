@@ -105,7 +105,7 @@ def aperpy_products(conf: Any, det_nickname: str, kernel: str, catalog: Path | N
         detect_err=det_dir / f"{det_nickname}_opterr.fits{gz}",
         segmap=cat_dir / f"{det_nickname}_SEGMAP.fits{gz}",
         catalog=(Path(catalog) if catalog
-                 else cat_dir / f"{conf.PROJECT}_{conf.VERSION}_{det}_K{kernel}_SUPER_CATALOG.fits"),
+                 else cat_dir / f"{conf.PROJECT}_{conf.VERSION}_{det}_K{kernel}_SUPER_CATALOG_kron.fits"),
         psf_match=Path(conf.DIR_PSFS) / f"{conf.MATCH_BAND.lower()}_psf.fits",
         detect_bands=tuple(group["filters"]),
         psfs={b: Path(conf.DIR_PSFS) / f"{b}_psf.fits" for b in group["filters"]},
@@ -175,7 +175,7 @@ def depth_5sigma_ab(kron_err: Path, valid: Path, radius_pix: float, floor: float
 
 
 def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, work_dir: Path,
-                 workers: int = 8) -> Path:
+                 workers: int = 8, inject: int = 96000) -> Path:
     """Write <work_dir>/abckron.toml from ABC-Kron's new-field template and the aperpy settings.
 
     ABC-Kron measures and calibrates with its template's own apertures (D020-D140), whatever PHOT_APER is: its
@@ -237,6 +237,7 @@ def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, w
     data["inject"]["block_pix"] = int(min(BLOCK_PIX, side // 4))
     data["inject"]["R"]["mag"] = [data["inject"]["R"]["mag"][0], round(depth + DEPTH_MARGIN_MAG, 1)]
     data["pipeline"]["workers"] = int(workers)
+    data["pipeline"]["n_inject_R"] = int(inject)
     cfg = config_from_dict(data, base_dir=work_dir)
     path = work_dir / "abckron.toml"
     path.write_text(f"# ABC-Kron config written by aperpy src/abckron_inputs.py for {det_nickname}, kernel {kernel}.\n"
@@ -248,13 +249,13 @@ def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, w
 
 
 def prepare(conf: Any, det_nickname: str, kernel: str, work_dir: Path, catalog: Path | None = None,
-            workers: int = 8) -> Path:
+            workers: int = 8, inject: int = 96000) -> Path:
     """Write the missing inputs and the config of an aperpy-2 run into work_dir; returns the config path."""
     p = aperpy_products(conf, det_nickname, kernel, catalog)
     (work_dir / "inputs").mkdir(parents=True, exist_ok=True)
     write_valid_and_native_psf(p, work_dir / "inputs")
     write_psf([p.psf_match], [1.0], work_dir / "inputs" / WRITTEN["psf_matched"])
-    return write_config(conf, det_nickname, kernel, p, work_dir, workers)
+    return write_config(conf, det_nickname, kernel, p, work_dir, workers, inject)
 
 
 def calibrated_model(cfg_path: Path, runs_root: Path, command: str, local: Path | None = None) -> Path:

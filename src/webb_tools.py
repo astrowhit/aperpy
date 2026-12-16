@@ -581,7 +581,7 @@ def get_pivots(filters, dir_config='None', translate_fname='None'):
 
     if any(np.isnan(list(filter_pwav.values()))):
         print(f'WARNING: {sum(np.isnan(list(filter_pwav.values())))} filters have missing pivot wavelengths '
-              f'({filters[np.isnan(list(filter_pwav.values()))]})!')
+              f'({np.asarray(filters)[np.isnan(list(filter_pwav.values()))]})!')
         
     return filter_pwav
 

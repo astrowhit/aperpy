@@ -9,13 +9,18 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 from typing import Any
+import numpy as np
+from build_detection import detection_kernel
 
 APERPY_DIR = Path(__file__).resolve().parents[1]
 DETECTION_KEYS = ('thresh', 'minarea', 'kerneltype', 'kernelfwhm', 'kernelsize', 'deblend_nthresh', 'deblend_cont',
                   'clean', 'clean_param')
 CHI_MEAN_NREG_DEFAULT = 2   # build_detection.py's number of noise regions when the group sets no 'n_regions'
 CHI_MEAN_POSIT_DEFAULT = False   # build_detection.py defaults to not using positive only chi-mean when the group sets no 'positive_only'
+CHI_MEAN_SMTH_DEFAULT = False   # build_detection.py defaults to not smooth individual filter S/N when the group sets no 'smooth'
 NEQ_WEIGHTING_DEFAULT = 'flat' # build_detection.py's default fnu weighting when the group sets no 'weighting'
+ABC_N_INJECT_DEFAULT = 96000 # abc-kron's default number of injected sources
+
 
 
 def _value(v: Any) -> Any:
@@ -36,8 +41,26 @@ def _fit_comment(key: str, value: Any, comment: str) -> str:
     from astropy.io import fits
     if isinstance(value, str) and len(value) > 60:   # long strings continue on CONTINUE cards
         return comment
-    room = 80 - len(fits.Card(key, value).image.rstrip()) - 3
+    # the value field ends at column 30 at the least (short strings are padded to it)
+    room = 80 - max(len(fits.Card(key, value).image.rstrip()), 30) - 3
     return comment if len(comment) <= room else comment[:max(room, 0)]
+
+
+# def _thresh_sigma(dp: dict, group: dict) -> Any:
+#     """SEP thresh in units of the noise std of the image SEP thresholds ('none' without thresh or kernelfwhm).
+
+#     Pre-smoothed chi-mean ('smooth': True): thresh itself, since the image has unit noise (the per-region noise fit
+#     runs after smoothing) and SEP does not filter it. Otherwise SEP filters with K / sum(K), which scales white unit
+#     noise by sqrt(sum K^2) / sum K, so thresh is divided by that factor. With correlated noise the filtered noise is
+#     higher than this white-noise value, so the true number of sigma is somewhat lower.
+#     """
+#     t = dp.get('thresh')
+#     if t is None or 'kernelfwhm' not in dp:
+#         return 'none'
+#     if group.get('method') == 'chi-mean' and group.get('smooth', CHI_MEAN_SMTH_DEFAULT):
+#         return round(float(t) * float(k.sum()) / float(np.sqrt(np.sum(k**2))), 3)
+#     k = detection_kernel(dp)
+#     return float(t)
 
 
 def aperpy_commit(repo: Path = APERPY_DIR) -> str:
@@ -65,16 +88,19 @@ def run_meta(conf: Any, det_nickname: str, kernel: str) -> dict[str, tuple[Any, 
         'DETBANDS': (_value(group.get('filters')), 'filters in the detection image'),
         'DETMETH': (_value(group.get('method')), 'detection image combination'),
         'DETWHTNG': (_value(group.get('weighting', NEQ_WEIGHTING_DEFAULT)) if group.get('method') == 'noise-equal'
-                            else 'none', 'fnu weighting for noise equalized stack (none: not noise-equal)'),
+                     else 'none', 'fnu weighting for noise equalized stack (none: not noise-equal)'),
         'DETNREG': (_value(group.get('n_regions', CHI_MEAN_NREG_DEFAULT)) if group.get('method') == 'chi-mean'
                     else 'none', 'chi-mean noise regions (none: not chi-mean)'),
-        'DETPOSIT': (_value(group.get('positive_only', CHI_MEAN_NREG_DEFAULT)) if group.get('method') == 'chi-mean'
-                            else 'none', 'use positive value pixels only in chi-mean detection (none: not chi-mean)'),
-        'DETTHRSH': (_value(dp.get('thresh')), 'SEP thresh (detection-image units)'),
+        'DETPOSIT': (_value(group.get('positive_only', CHI_MEAN_POSIT_DEFAULT)) if group.get('method') == 'chi-mean'
+                     else 'none', 'use positive value pixels only in chi-mean detection (none: not chi-mean)'),
+        'DETSMTH': (_value(group.get('smooth', CHI_MEAN_SMTH_DEFAULT)) if group.get('method') == 'chi-mean'
+                    else 'none', 'smooth individual filter S/N images before coadding in chi-mean detection (none: not chi-mean)'),
+        'DETTHRSH': (_value(dp.get('thresh')), 'config thresh, provided to SEP'),
+        # 'DETTHSIG': (_thresh_sigma(dp, group), 'thresh provided to SEP (rescaled if pre-smoothing applied)'),
         'DETMINAR': (_value(dp.get('minarea')), 'SEP minarea (pix)'),
-        'DETKTYPE': (_value(dp.get('kerneltype', 'gauss')), 'SEP filter kernel'),
-        'DETKFWHM': (_value(dp.get('kernelfwhm')), 'filter FWHM (pix; tophat: radius)'),
-        'DETKSIZE': (_value(dp.get('kernelsize')), 'filter kernel size (pix)'),
+        'DETKTYPE': (_value(dp.get('kerneltype', 'gauss')), 'detection kernel (SEP filter or S/N smoothing)'),
+        'DETKFWHM': (_value(dp.get('kernelfwhm')), 'detection kernel FWHM (pix; tophat: radius)'),
+        'DETKSIZE': (_value(dp.get('kernelsize')), 'detection kernel size (pix)'),
         'DBNTHRSH': (_value(dp.get('deblend_nthresh')), 'SEP deblend_nthresh'),
         'DBCONT': (_value(dp.get('deblend_cont')), 'SEP deblend_cont'),
         'DETCLEAN': (_value(dp.get('clean')), 'SEP clean'),
@@ -120,4 +146,6 @@ def run_meta(conf: Any, det_nickname: str, kernel: str) -> dict[str, tuple[Any, 
         pass
     if get('USE_ABCKRON', False):
         cards['ABCAPPLY'] = (_value(get('ABCKRON_APPLY')), 'how tot_cor_abc is applied')
+        cards['ABCNSRC'] = (_value(get('ABCKRON_N_INJECT', ABC_N_INJECT_DEFAULT)), 
+                            'number of injected sources in abc-kron')
     return {k: (v, _fit_comment(k, v, c)) for k, (v, c) in cards.items()}

@@ -43,21 +43,16 @@ from config import FILTERS, DIR_SFD, APPLY_MWDUST, DIR_CATALOGS, DIR_OUTPUT, DIR
     COVERAGE2_USE, COV2_FILTS, COV2_NBAND, COV2_NAME, COV2_USE_PHOT, \
     NBANDS_USE, NBANDS_FILTS, NBANDS_NAME, NBANDS2_USE, NBANDS2_FILTS, NBANDS2_NAME, \
     FLUX_RATIO_USE, FLUX_RATIO_FILTS, FLUX_RATIO_APERSIZE, FILTERS_TO_SKIP, OVERWRITE
-try:
-    from config import KRON_BADKRON_RULE
-except ImportError:
-    KRON_BADKRON_RULE = 'subaper' # configs written before this option used the aperpy-2 rule
+
+import config
+KRON_BADKRON_RULE = getattr(config, 'KRON_BADKRON_RULE', 'subaper')
 assert KRON_BADKRON_RULE in ('subaper', 'circle'), f"KRON_BADKRON_RULE must be 'subaper' or 'circle', not {KRON_BADKRON_RULE!r}"
-try:
-    from config import KRON_OVERLAP_FRAC
-except ImportError:
-    KRON_OVERLAP_FRAC = None # off: configs written before this option
+
+KRON_OVERLAP_FRAC = getattr(config, 'KRON_OVERLAP_FRAC', None)
 assert KRON_OVERLAP_FRAC is None or (KRON_BADKRON_RULE == 'subaper' and KRON_MASKBLENDS), \
     "KRON_OVERLAP_FRAC needs KRON_BADKRON_RULE = 'subaper' and KRON_MASKBLENDS = True"
-try:
-    from config import PHOT_USEMASK_APER
-except ImportError:
-    PHOT_USEMASK_APER = PHOT_USEMASK
+
+PHOT_USEMASK_APER = getattr(config, 'PHOT_USEMASK_APER', PHOT_USEMASK)
 PHOT_USEMASK_APER = PHOT_USEMASK and PHOT_USEMASK_APER # masked apertures are measured only when PHOT_USEMASK
 
 
@@ -566,7 +561,7 @@ if AUTOSTAR_USE:
             try:
                 fn_starcat = find_band_file(diagdir, filt, 'star_cat', ('.fits',))
             except FileNotFoundError as e:
-                raise FileNotFoundError(f'ERROR :: PSF star catalog for {filt}: {e}')
+                raise FileNotFoundError(f'PSF star catalog for {filt}: {e}') from None
         startab = Table.read(fn_starcat)
         mCATALOG_autostar, mtab_autostar = crossmatch(maincat, startab, [AUTOSTAR_XMATCH_RADIUS], plot=True)
         SEL_AUTOSTAR_FILTER = np.isin(maincat['ID'], mCATALOG_autostar['ID'])
@@ -1079,11 +1074,7 @@ for apersize in PHOT_APER:
         cols[f'TOTAL_CORR_APER{str_aper}'] = 'tot_cor'
 
         # cols[f'{KRON_MATCH_BAND}_FLAG_AUTO{mask}'] = 'flag_auto'
-        cols[f'{KRON_MATCH_BAND}_KRON_RADIUS_APER{str_aper}'] = 'kron_radius'   # this is the modified KR where KR = sci_aper/2 for small things.
-        cols[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC_APER{str_aper}'] = 'kron_radius_circ' # ditto
         cols['iso_area'] = 'iso_area'
-        if 'kron_overlap_frac' in maincat.colnames:
-            cols['kron_overlap_frac'] = 'kron_overlap_frac'
         cols['a'] = 'a_image'
         cols['b'] = 'b_image'
         cols['theta'] = 'theta_J2000'
@@ -1110,6 +1101,11 @@ for apersize in PHOT_APER:
         if NBANDS2_USE:
             cols[f'n_bands{NBANDS2_NAME_str}{str_aper}'] = f'n_bands{NBANDS2_NAME_str}'
         cols['FLAG_DEBLEND'] = 'flag_deblend'
+
+        cols[f'{KRON_MATCH_BAND}_KRON_RADIUS_APER{str_aper}'] = 'kron_radius'   # this is the modified KR where KR = sci_aper/2 for small things.
+        cols[f'{KRON_MATCH_BAND}_KRON_RADIUS_CIRC_APER{str_aper}'] = 'kron_radius_circ' # ditto
+        if 'kron_overlap_frac' in maincat.colnames:
+            cols['kron_overlap_frac'] = 'kron_overlap_frac'
         cols[f'{KRON_MATCH_BAND}_FLAG_KRON_APER{str_aper}'] = 'flag_kron'
         cols[f'{KRON_MATCH_BAND}_USE_CIRCLE_APER{str_aper}'] = 'use_circle' # where kron radius is not used.
 

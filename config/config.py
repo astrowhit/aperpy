@@ -12,7 +12,7 @@ KERNELS = {}
 KERNELS['f444w'] = 'regularization'
 
 DETECTION_PARAMS = dict(
-    thresh =  1.2,
+    thresh = 1.0,
     minarea = 3,
     kernelfwhm = 3.5,
     deblend_nthresh = 64,
@@ -105,6 +105,7 @@ WEBB_FILTERS = SW_FILTERS + LW_FILTERS + FILTERS_NIRISS
 FILTERS = HST_FILTERS + WEBB_FILTERS
 FILTERS = [filt.lower() for filt in FILTERS]
 
+WFC_CORR = True # correction for count-rate non-linearity in WFC3 IR data
 
 ### DETECTION COADD # use '-' in nicknames, NOT '_'
 DETECTION_GROUPS = {'LW':{}}
@@ -124,6 +125,12 @@ KRON_BADKRON_RULE = 'subaper'
 # also treat a source as a blend if more than this fraction of its circularised Kron aperture lies on other segments,
 # touching or not ('subaper' only; dominance is then tested against those segments too). None = off.
 KRON_OVERLAP_FRAC = None
+
+### ABC-KRON TOTAL-FLUX CORRECTION (optional; src/abckron_totcor.py, https://github.com/ivolabbe/abckron)
+USE_ABCKRON = False # after make_supercatalog.py, write <SUPER catalog>_abckron.fits with tot_cor_abc
+ABCKRON_APPLY = 'none' # 'none': only add tot_cor_abc; 'rescale': f_X, e_X <- f_X, e_X / tot_cor * tot_cor_abc
+ABCKRON_N_INJECT = 90000 # number of injected sources used to create ABC-Kron model
+ABCKRON_MODEL = None # calibrated ABC-Kron model (JSON); None: calibrate the field first (cached)
 
 
 DETECTION_NICKNAMES = []
@@ -217,12 +224,13 @@ EAZY_FLOOR = False
 MAG_PRIOR = False # use the eazy magnitude prior; off by default (False if unset)
 PRIOR_FILE = 'F160W' # eazy prior template filter (F160W, K, R); read only if MAG_PRIOR
 PRIOR_FILTER = 'f160w' # filter to use with magnitude prior; read only if MAG_PRIOR
-TEMPLATE_SETS = ('fsps_full', 'sfhz')
 # EAZY backends to run: 'standard' (eazy-py as installed) and/or 'jit' (T. Harvey's numba fork of eazy-py).
 # Each backend writes its own outputs; 'jit' adds '_jit' after the template set in every file name.
 EAZY_BACKENDS = ['standard',] # ['standard', 'jit'] (['standard'] if unset)
 EAZY_JIT_PATH = None # directories put first on sys.path for 'jit' (fork checkout, numba site dir); None = fork installed
 EAZY_JIT_THREADS = None # numba threads for 'jit'; None = all cores (overrides a pipeline-wide NUMBA_NUM_THREADS=1)
+EAZY_FIXES = False # Turn on T. Harvey's EAzY fixes
+TEMPLATE_SETS = ('fsps_full', 'sfhz')
 EAZY_APERS = ['SUPER', 0.32] #Catalogs to run eazy on
 SN_LIM_EAZY = 5 # S/N cutoff for comparing EAzY photo-z to spec-z
 SN_FILT_EAZY = 'kron' # filter to check for S/N cutoff

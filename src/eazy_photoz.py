@@ -5,22 +5,17 @@ if __name__ == '__main__':
 
 DIR_CONFIG = sys.argv[1]
 sys.path.insert(0, DIR_CONFIG)
+import config
 
 # EAZY backend, optional 7th argument: 'standard' (eazy-py as installed) or 'jit' (T. Harvey's numba fork).
 # The backend must be set up before eazy (and numba) are imported.
 EAZY_BACKEND_NAMES = ('standard', 'jit')
 BACKEND = sys.argv[7] if len(sys.argv) > 7 else 'standard'
 if BACKEND not in EAZY_BACKEND_NAMES:
-    sys.exit(f'ERROR :: EAZY backend must be one of {EAZY_BACKEND_NAMES}, not {BACKEND!r}')
+    raise ValueError(f'EAZY backend must be one of {EAZY_BACKEND_NAMES}, not {BACKEND!r}')
 if BACKEND == 'jit':
-    try:
-        from config import EAZY_JIT_PATH
-    except ImportError:
-        EAZY_JIT_PATH = None # fork installed in the running environment
-    try:
-        from config import EAZY_JIT_THREADS
-    except ImportError:
-        EAZY_JIT_THREADS = None
+    EAZY_JIT_PATH = getattr(config, 'EAZY_JIT_PATH', None)
+    EAZY_JIT_THREADS = getattr(config, 'EAZY_JIT_THREADS', None)
     if isinstance(EAZY_JIT_PATH, str):
         EAZY_JIT_PATH = [EAZY_JIT_PATH]
     for path in reversed(EAZY_JIT_PATH or []):
@@ -48,8 +43,8 @@ print(eazy.__version__)
 # only the numba fork has use_numba; refuse to label one backend's output with the other's name
 IS_JIT_EAZY = 'use_numba' in inspect.signature(eazy.photoz.PhotoZ.fit_catalog).parameters
 if IS_JIT_EAZY != (BACKEND == 'jit'):
-    sys.exit(f'ERROR :: EAZY backend {BACKEND!r} requested, but the eazy at {os.path.dirname(eazy.__file__)} is '
-             f'{"the numba fork" if IS_JIT_EAZY else "standard eazy-py"}. Check EAZY_JIT_PATH or the environment.')
+    raise RuntimeError(f'EAZY backend {BACKEND!r} requested, but the eazy at {os.path.dirname(eazy.__file__)} is '
+                       f'{"the numba fork" if IS_JIT_EAZY else "standard eazy-py"}. Check EAZY_JIT_PATH or the environment.')
 print(f'EAZY backend: {BACKEND} ({os.path.dirname(eazy.__file__)})')
 FIT_KWARGS = {'use_numba': True} if BACKEND == 'jit' else {}
 
@@ -76,7 +71,7 @@ if 'SUPER' not in sys.argv[4]:
 else:
     APERSIZE = 'SUPER'
 TEMPLATES = sys.argv[5]
-ITERATE_ZP = eval(sys.argv[6])
+ITERATE_ZP = sys.argv[6].lower() in ('true', '1', 'yes', 't')
 # output names: standard keeps the historical names, other backends add their name after the template set
 TEMPLATE_TAG = TEMPLATES if BACKEND == 'standard' else f'{TEMPLATES}_{BACKEND}'
 
@@ -86,16 +81,9 @@ from config import DIR_CATALOGS, DETECTION_GROUPS, TRANSLATE_FNAME, TARGET_ZP, \
                    SN_LIM_EAZY, SN_FILT_EAZY, COVERAGE2_USE, COV2_NAME, COV2_SEL_EAZY, \
                    NBANDS_USE, NBANDS_NAME, NBANDS_SEL_EAZY, NBANDS_NLIM_EAZY, \
                    NBANDS2_USE, NBANDS2_NAME, NBANDS2_SEL_EAZY, NBANDS2_NLIM_EAZY
-try:
-    from config import ITERATE_ZP_LIKE_GABE
-except ImportError:
-    ITERATE_ZP_LIKE_GABE = False
-try:
-    from config import MAG_PRIOR
-except ImportError:
-    MAG_PRIOR = False # magnitude prior off unless the config turns it on
-if MAG_PRIOR:
-    from config import PRIOR_FILE, PRIOR_FILTER
+
+ITERATE_ZP_LIKE_GABE = getattr(config, 'ITERATE_ZP_LIKE_GABE', False)
+MAG_PRIOR = getattr(config, 'MAG_PRIOR', False)
 
 DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
@@ -143,12 +131,16 @@ zout_name = os.path.join(FULLDIR_CATALOGS, f'{PROJECT}_{VERSION}_{DET_NICKNAME.s
 
 if MAG_PRIOR:
     params['APPLY_PRIOR'] = 'y'
+    PRIOR_FILE = getattr(config, 'PRIOR_FILE', 'F160W')
+    PRIOR_FILTER = getattr(config, 'PRIOR_FILTER', 'f160w')
     if PRIOR_FILE.upper() == 'F160W':
         params['PRIOR_FILE'] = f'templates/prior_F160W_TAO.dat'
-    if PRIOR_FILE.upper() == 'K':
+    elif PRIOR_FILE.upper() == 'K':
         params['PRIOR_FILE'] = f'templates/prior_K_TAO.dat'
-    if PRIOR_FILE.upper() == 'R':
+    elif PRIOR_FILE.upper() == 'R':
         params['PRIOR_FILE'] = f'templates/prior_R_extend.dat'
+    else:
+        raise ValueError(f'PRIOR_FILE {PRIOR_FILE.upper()} unknown; known: F160W, K, or R')
     params['PRIOR_FILTER'] = int(tr.trans[f'f_{PRIOR_FILTER.lower()}'][1:])
 else:
     params['APPLY_PRIOR'] = 'n'
@@ -158,6 +150,10 @@ params['CAT_HAS_EXTCORR'] = 'y'
 params['N_MIN_COLORS'] = 2
 params['Z_COLUMN'] = 'z_phot'
 params['USE_ZSPEC_FOR_REST'] = 'n'
+
+if BACKEND == 'jit':
+    EAZY_FIXES = getattr(config, 'EAZY_FIXES', False)
+    params['AUDIT_FIXES'] = 'y' if EAZY_FIXES else 'n'
 
 UBVJ_FILTERS = [153,154,155,161] # Maiz-Appellaniz & 2MASS
 
@@ -184,7 +180,7 @@ try:  # a config can add template sets or point a name at its own param file
 except ImportError:
     pass
 if TEMPLATES not in TEMPLATE_PARAM_FILES:
-    sys.exit(f'ERROR :: template set {TEMPLATES} unknown; known: {sorted(TEMPLATE_PARAM_FILES)} (add it to TEMPLATE_PARAM_FILES in config)')
+    raise ValueError(f'Template set {TEMPLATES} unknown; known: {sorted(TEMPLATE_PARAM_FILES)} (add it to TEMPLATE_PARAM_FILES in config)')
 params['TEMPLATES_FILE'] = TEMPLATE_PARAM_FILES[TEMPLATES]
 print(f'Templates: {TEMPLATES} -> {params["TEMPLATES_FILE"]}')
 
@@ -226,7 +222,7 @@ if OVERWRITE or not os.path.exists(zout_name):
         bright &= ez.cat['use_phot'] == 1
         ref_filter = ez.f_numbers[list(ez.flux_columns).index(f'f_{MATCH_BAND}')]
         zp_iter = 0
-        ez.fit_catalog(n_proc=8, selection=bright)
+        ez.fit_catalog(n_proc=8, selection=bright, **FIT_KWARGS)
 
         while zp_iter < 3:
             zp_iter += 1
@@ -245,7 +241,7 @@ if OVERWRITE or not os.path.exists(zout_name):
             for i in np.argsort(ez.lc):
                 print(f"{i:2} {ez.flux_columns[i].split('_')[0]:12} {ez.f_numbers[i]:3} {ez.zp[i]:.3f}")
 
-            _ = ez.fit_catalog(n_proc=8, selection=bright)
+            _ = ez.fit_catalog(n_proc=8, selection=bright, **FIT_KWARGS)
 
             _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=False, selection=bright,
                             update_templates=False)

@@ -17,15 +17,14 @@ import sys
 PATH_CONFIG = sys.argv[1]
 sys.path.insert(0, PATH_CONFIG)
 
+import config
 from config import TARGET_ZP, PHOT_APER, PHOT_AUTOPARAMS, PHOT_FLUXRADIUS, DETECTION_PARAMS, SKYEXT,\
         DIR_IMAGES, PHOT_ZP, FILTERS, DIR_OUTPUT, DIR_CATALOGS, IS_COMPRESSED, PIXEL_SCALE, PHOT_KRONPARAM,\
         USE_COMBINED_KRON_IMAGE, KRON_COMBINED_BANDS, KRON_ZPT, PHOT_EMPTYAPER_DIAMS, USE_EXPTIME, DETECTION_GROUPS,\
         OVERWRITE, ID_FLOOR, XCAT_FILENAMES_MAIN, XCAT_NAME_MAIN, XCAT_RAD_MAIN, FLAG_CLEANED, \
         KRON_SUBAPER_MAX, KRON_MASKBLENDS, GROW_SEGMAP
-try:
-    from config import PHOT_EMPTYAPER_SEED
-except ImportError:
-    PHOT_EMPTYAPER_SEED = 1
+
+PHOT_EMPTYAPER_SEED = getattr(config, 'PHOT_EMPTYAPER_SEED', 1)
 
 # MAIN PARAMETERS
 DET_NICKNAME = sys.argv[2]
@@ -38,7 +37,7 @@ os.makedirs(os.path.join(FULLDIR_CATALOGS, 'figures/'), exist_ok=True)
 # SECONDARY PARAMETERS
 DETSCI_NAME = f'{DET_NICKNAME}_{DET_TYPE}/{DET_NICKNAME}_{DET_TYPE}.fits'
 if IS_COMPRESSED:
-     DETSCI_NAME +='.gz'
+     DETSCI_NAME += '.gz'
 PATH_DETSCI = os.path.join(DIR_CATALOGS, DETSCI_NAME)
 PATH_DETWHT = 'None'
 PATH_DETMASK = 'None'
@@ -87,8 +86,8 @@ print(f'Area of detection image: {area:.2g} deg2')
 SEGMAP_NAME_ORIG = f'{DET_NICKNAME}_SEGMAP_orig.fits'
 SEGMAP_NAME = f'{DET_NICKNAME}_SEGMAP.fits'
 if IS_COMPRESSED:
-     SEGMAP_NAME_ORIG +='.gz'
-     SEGMAP_NAME +='.gz'
+     SEGMAP_NAME_ORIG += '.gz'
+     SEGMAP_NAME += '.gz'
 DETCATALOG_NAME = f'{DET_NICKNAME}_DET_CATALOG.fits'
 PATH_SEGMAP = os.path.join(FULLDIR_CATALOGS, SEGMAP_NAME)
 PATH_DETCATALOG = os.path.join(FULLDIR_CATALOGS, DETCATALOG_NAME)
@@ -134,26 +133,26 @@ else:
     print(f'Running detection ({why}).')
     # SOURCE DETECTION
     print('SOURCE DETECTION...')
-    kerneldict = {}
-    if 'kerneltype' not in DETECTION_PARAMS.keys():
-        kernel_func = Gaussian2DKernel
-        kerneldict['x_stddev'] = DETECTION_PARAMS['kernelfwhm']/2.35
-    else:
-        if DETECTION_PARAMS['kerneltype'] == 'gauss':
-            kernel_func = Gaussian2DKernel
-            kerneldict['x_stddev'] = DETECTION_PARAMS['kernelfwhm']/2.35
 
-        elif DETECTION_PARAMS['kerneltype'] == 'tophat':
-            kernel_func = Tophat2DKernel
-            kerneldict['radius'] = DETECTION_PARAMS['kernelfwhm']
+    from build_detection import detection_kernel, kernel_tag
+    kernel = detection_kernel(DETECTION_PARAMS)  # the same kernel build_detection.py smooths with ('smooth': True)
+    smoothed = dethead.get('CHISMTH', 'none')
+    if smoothed != 'none':
+        # a chi-mean image built from per-band S/N images already smoothed with this kernel: no second filtering
+        if smoothed != kernel_tag(kernel):
+            raise RuntimeError(f'{os.path.basename(PATH_DETSCI)} was smoothed with kernel {smoothed}, but '\
+                               f'DETECTION_PARAMS now gives {kernel_tag(kernel)}: rerun build_detection.py')
+        print(f'Detection image was smoothed band by band with the detection kernel ({smoothed}): '
+              'sep.extract will not filter it again.')
+        
+        # correction = np.sum(kernel) / np.sqrt(np.sum(kernel**2))
+        # print(f'DET_THRESH changed from  {DETECTION_PARAMS["thresh"]:.1f} --> '
+        #       f'{DETECTION_PARAMS["thresh"]*correction:.1f} '
+        #       'due to SEP treatment of pre-filtered images')
+        # DETECTION_PARAMS['thresh'] *= correction
 
-    if 'kernelsize' in DETECTION_PARAMS.keys():
-        kerneldict['x_size'] = DETECTION_PARAMS['kernelsize']
-        kerneldict['y_size'] = DETECTION_PARAMS['kernelsize']
+        kernel = None
 
-    kerneldict['factor'] = 1
-
-    kernel = np.array(kernel_func(**kerneldict))
     sep.set_extract_pixstack(10000000) # big image...
     sep.set_sub_object_limit(10000)
     del DETECTION_PARAMS['kernelfwhm']
@@ -461,7 +460,8 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
             photwcs = WCS(phothead)
             print(photwcs)
 
-            photerr = np.where((photwht==0) | np.isnan(photwht), np.inf, 1./np.sqrt(photwht))
+            with np.errstate(divide='ignore', invalid='ignore'):
+                photerr = np.where((photwht==0) | np.isnan(photwht), np.inf, 1./np.sqrt(photwht))
             photerr[~np.isfinite(photerr)] = np.median(photerr[np.isfinite(photerr)]) # HACK fill in holes with median weight.
             # fits.ImageHDU(photerr).writeto('PHOTERR.fits')
 
@@ -473,7 +473,8 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
             photsci = photsci.astype(photsci.dtype.newbyteorder('='))
             photerr = fits.getdata(PATH_KRONERR)#.byteswap().newbyteorder()
             photerr = photerr.astype(photerr.dtype.newbyteorder('='))
-            photwht = np.where(photerr<=0., 0, 1/(photerr**2))
+            with np.errstate(divide='ignore', invalid='ignore'):
+                photwht = np.where(photerr<=0., 0, 1/(photerr**2))
             phothead = fits.getheader(PATH_KRONSCI, 0)
             photwcs = WCS(phothead)
             print(photwcs)

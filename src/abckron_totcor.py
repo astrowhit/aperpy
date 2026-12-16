@@ -62,6 +62,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,6 +71,11 @@ from typing import Any
 import astropy.units as u
 import numpy as np
 from astropy.table import Table
+# catalog meta keys longer than 8 characters (e.g. APER_DIAM) are written as FITS HIERARCH cards and
+# read back under the same names; astropy warns about each one on every write. Silence only that warning.
+import warnings
+from astropy.io.fits.verify import VerifyWarning
+warnings.filterwarnings('ignore', message=r"Keyword name '.*' is greater than 8 characters", category=VerifyWarning)
 
 log = logging.getLogger("abckron_totcor")
 
@@ -81,6 +87,22 @@ MATCH_MIN = 0.95          # (b) matched fraction of use_phot rows on valid pixel
 RATIO_TOL = 0.05          # (b), (c) allowed |median - 1| (MINERVA: aperture fluxes 0.983, use_circle 0.996)
 APER_TOL_ARCSEC = 0.005
 NJY_ZEROPOINT_AB = 31.4
+
+
+def catalog_fingerprint(catalog: Table) -> str:
+    """SHA-256 of a catalog's columns (names, units, dtypes, data and masks), not of its header.
+
+    The same photometry gives the same fingerprint, so make_supercatalog.py can tell whether an existing ABC-Kron
+    catalog (header ABCKSRC) was made from the SUPER catalog it has just written.
+    """
+    h = hashlib.sha256()
+    for name in sorted(catalog.colnames):
+        col = catalog[name]
+        data, mask = np.ma.getdata(col), np.ma.getmaskarray(col)
+        h.update(f"{name}|{col.unit}|{data.dtype.str}|{data.shape}".encode())
+        h.update(repr(data.tolist()).encode() if data.dtype.kind == "O" else np.ascontiguousarray(data).tobytes())
+        h.update(np.ascontiguousarray(mask).tobytes())
+    return h.hexdigest()
 
 
 def abc_flux_unit(zeropoint_ab: float) -> u.Quantity:
@@ -336,7 +358,8 @@ def run_from_config(dir_config: str | Path, det_nickname: str, kernel: str) -> N
 
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    argv = [str(dir_config), det_nickname, kernel, "--apply", getattr(config, "ABCKRON_APPLY", "none")]
+    argv = [str(dir_config), det_nickname, kernel, "--apply", getattr(config, "ABCKRON_APPLY", "none"),
+            "--inject", str(int(getattr(config, "ABCKRON_N_INJECT", 96000)))]
     if getattr(config, "ABCKRON_MODEL", None):
         argv += ["--abckron-model", str(config.ABCKRON_MODEL)]
     main(argv)
@@ -354,6 +377,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="a hand-made ABC-Kron config (TOML) instead of the one written from the aperpy products")
     ap.add_argument("--abckron-local", type=Path, default=None, help="machine-local paths for --abckron-config")
     ap.add_argument("--apply", choices=("none", "rescale", "aper"), default="none")
+    ap.add_argument("--inject", type=int, default=96000,
+                    help="number of sources injected to make ABC-Kron model")
     ap.add_argument("--aper-template", default="faper_{band}", help="aperture flux columns for --apply aper")
     ap.add_argument("--aper-err-template", default="eaper_{band}", help="aperture error columns for --apply aper")
     ap.add_argument("--kron-aper-column", default="faper_KRON",
@@ -362,7 +387,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--check-band", default="f444w", help="band of the catalog-kind check (a)")
     ap.add_argument("--force", action="store_true", help="write the catalog even when a sanity check fails")
     ap.add_argument("--workers", type=int, default=8, help="injection processes for the calibration")
-    ap.add_argument("--out", type=Path, default=None, help="output catalog (default: CATALOG with _ABCKRON)")
+    ap.add_argument("--out", type=Path, default=None,
+                    help=("output catalog (default: CATALOG with '_kron' removed and '_abckron' appended, "
+                         "e.g. X_SUPER_CATALOG_kron.fits -> X_SUPER_CATALOG_abckron.fits)"))
     ap.add_argument("--no-report", action="store_true", help="skip the ABC-Kron diagnostic report")
     args = ap.parse_args(argv)
     import sys
@@ -381,18 +408,19 @@ def main(argv: list[str] | None = None) -> None:
         cfg_path = args.abckron_config
     else:
         cfg_path = abckron_inputs.prepare(conf, args.det_nickname, args.kernel, work_dir, products.catalog,
-                                          workers=args.workers)
+                                          workers=args.workers, inject=args.inject)
     model = args.abckron_model
     if model is None:
         model = abckron_inputs.calibrated_model(cfg_path, work_dir / "runs", " ".join(sys.argv), args.abckron_local)
     cfg = load_config(cfg_path, args.abckron_local)
 
-    out = args.out or products.catalog.with_name(products.catalog.stem + "_ABCKRON.fits")
+    out = args.out or products.catalog.with_name(products.catalog.stem.replace("_kron", "") + '_abckron.fits')
     apcols = list(cfg.aperture_columns)
     keep = ("det_id", "cat_id", "cat_match_dist", "x", "y", "selected", *apcols)
     report_dir = None if args.no_report else out.with_name(out.stem + "_report")
     totals = abckron.catalog_totals(cfg, model, keep=keep, report_dir=report_dir)
     catalog = Table.read(products.catalog)
+    source_fingerprint = catalog_fingerprint(catalog)     # of the input, before any column is added or changed
     tc, tc_err, flag, check = abckron_totcor(catalog, totals, apcols, tuple(cfg.photometry.aperture_diameters_arcsec),
                                              abc_flux_unit(cfg.field.zeropoint_ab), args.kron_aper_column)
     fk = np.asarray(np.ma.filled(catalog[args.kron_aper_column], np.nan), float)
@@ -427,8 +455,11 @@ def main(argv: list[str] | None = None) -> None:
     if failed and args.apply != "none" and not args.force:
         raise SystemExit(f"--apply {args.apply}: checks failed ({', '.join(failed)}); nothing written. Inspect the "
                          "log, then rerun with --force to write anyway")
-    catalog.meta.update({"TOTCOR": "abckron" if args.apply != "none" else "aperpy", "ABCKAPP": args.apply,
-                         "ABCKVER": abckron.__version__, "ABCKMOD": Path(model).name,
+    catalog.meta.update({"TOTCOR": "abckron" if args.apply != "none" else "aperpy", 
+                         "ABCKAPP": args.apply,
+                         "ABCKSRC": source_fingerprint,
+                         "ABCKVER": abckron.__version__, 
+                         "ABCKMOD": Path(model).name,
                          "ABCKDEN": args.kron_aper_column,
                          "ABCKCHK": ("failed: " + ",".join(failed)) if failed else "ok"})
     catalog.write(out, overwrite=True)
