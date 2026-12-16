@@ -503,7 +503,7 @@ def reuse_images(version_old, version_new, path_old, path_new=None,
             det_path_new = det_path_old.replace(trypath_old, trypath_new)
             os.makedirs(det_path_new, exist_ok=True)
             if det:
-                images = glob.glob(os.path.join(det_path_old, '*.fitse*'))
+                images = glob.glob(os.path.join(det_path_old, '*.fits*'))
                 for image in images:
                     image_new = image.replace(det_path_old, det_path_new)
                     if not os.path.exists(image_new):

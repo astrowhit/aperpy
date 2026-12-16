@@ -1,35 +1,73 @@
-### Welcome to the documentation for Aperpy!
-(Another aPERture Photometry code in pYthon)
+# aperpy
 
-![alt text](https://media1.tenor.com/m/mLLwCJYYRrgAAAAd/we-are-open-sponge.gif)
+**Another aPERture Photometry code in pYthon**
 
-Aperpy is a front-to-back aperture photometry pipeline written in python aimed at deep space-based galaxy fields. It uses pythonic Source Extractor (SEP, [Barbary et al. 2016](https://ui.adsabs.harvard.edu/abs/2016JOSS....1...58B/abstract)) to detect sources in a noise-equalized (i.e. inverse variance weighted) detection image, resamples images to a common pixel scale, builds emperical PSFs from point sources and corresponding matching kernels, measures photometry in a number of apertures including Kron-like 'AUTO' ellipses, auto-selects the most suitable aperture for a given source size, flags stars and artifacts, prepares ready-to-use output catalogs, and even run EAZY ([Brammer et al. 2008](https://ui.adsabs.harvard.edu/abs/2008ApJ...686.1503B/abstract)). A number of diagnostic figures are provided as output. 
+[![Documentation](https://readthedocs.org/projects/aperpy/badge/?version=latest)](https://aperpy.readthedocs.io)
+[![License: BSD](https://img.shields.io/badge/license-BSD-blue.svg)](LICENSE)
+[![Paper](https://img.shields.io/badge/ApJS-270%2C%207-orange.svg)](https://doi.org/10.3847/1538-4365/ad07e0)
 
-Methodology was adapted mainly from [Whitaker et al. 2011](https://ui.adsabs.harvard.edu/abs/2011ApJ...735...86W/abstract) and [Labbe et al. 2003](https://ui.adsabs.harvard.edu/abs/2003AJ....125.1107L/abstract). Currently it is designed for use with JWST and HST data, although extensions are possible. 
+![We are open](https://media1.tenor.com/m/mLLwCJYYRrgAAAAd/we-are-open-sponge.gif)
 
-This software is being actively developed. Comments, questions, and pull requests are welcome. We strongly recommend that interested users get in touch with us before diving in: [john.weaver.astro@gmail.com](mailto:john.weaver.astro@gmail.com). Install is as simple as downloading this repository and installing dependecies as necessary. Please see the 'requirements.txt' file for dependecies. The 'bin/examples.py' file provides an example of how aperpy may be used, with user configuration hosted in 'config/config.py'.
+aperpy is a front-to-back aperture photometry pipeline for deep, space-based galaxy fields. It takes JWST and HST mosaics
+and returns ready-to-use catalogs with total fluxes, flags and photometric redshifts. The catalogs of the
+UNCOVER survey are made with it.
 
-#### Band names
+**[Read the documentation →](https://aperpy.readthedocs.io)**
 
-Bands are named as in the instrument documentation, lower case in `FILTERS` and in image file names. Two instruments share band names with others, so they carry a suffix: WFC3/UVIS bands end in `u` (`f606wu`) and NIRISS imaging bands end in `n` (`f444wn`, `f158mn`). List them in `FILTERS_UVIS` and `FILTERS_NIRISS` in the config; the EAZY translate file should map NIRISS bands to the `jwst_niriss_*` curves (`FILTER.RES.latest` 350–361).
+## What it does
 
-Total-flux corrections extend each PSF's curve of growth beyond 1" with tabulated encircled energies in `config/`, one table per instrument (NIRCam SW and LW, WFC3/IR, ACS, WFC3/UVIS, NIRISS); `webb_tools.get_ee` picks the table from the band and strips the suffix to find its column. `Encircled_Energy_NIRISS_ETCv2.txt` is built by `bin/make_niriss_ee_table.py` from the JDox `NIRISS_EEdata.txt`. The build relabels the five medium bands that the JDox file calls `...W`, converts radii from pixels to arcsec at 0.0656"/px, continues the F444W curve beyond 1.2" with the shape of its F430M and F480M neighbours, and makes every curve non-decreasing. `Encircled_Energy_UVIS_ETCv2.txt` is built by `bin/make_uvis_ee_table.py` from the STScI UVIS2 table `wfc3uvis2_aper_007_syn.csv`: STScI's values, except one point each in F475X (0.40") and in F814W, F845M, F850LP and F953N (0.51"), which decrease with radius and are interpolated from their neighbours. Both points lie inside 1", where aperpy does not read the table. `tests/test_encircled_energy.py` checks the tables and the band lookup.
+| Step | Script |
+|---|---|
+| Brings all images to one pixel scale | `resample.py` |
+| Subtracts the background, and cluster galaxies if needed | `subtract_background.py` |
+| Builds empirical PSFs from stars, and matching kernels | `make_psfs.py` |
+| Matches the PSFs of all bands | `convolve_images.py` |
+| Combines bands into a detection image | `build_detection.py` |
+| Detects sources and measures aperture and Kron-like fluxes | `source_extract.py` |
+| Corrects to total flux, measures uncertainties, flags stars and artifacts | `combine_catalogs_kronlike.py` |
+| Chooses the best aperture for each source | `make_supercatalog.py` |
+| Fits photometric redshifts with EAZY | `eazy_photoz.py` |
 
-If you use the software, please cite [Weaver et al. 2023](https://ui.adsabs.harvard.edu/abs/2023arXiv230102671W/abstract):
+Most steps also make diagnostic figures.
 
-> @ARTICLE{Weaver2023,
-       author = {{Weaver}, John R. and {Cutler}, Sam E. and {Pan}, Richard and {Whitaker}, Katherine E. and {Labbe}, Ivo and {Price}, Sedona H. and {Bezanson}, Rachel and {Brammer}, Gabriel and {Marchesini}, Danilo and {Leja}, Joel and {Wang}, Bingjie and {Furtak}, Lukas J. and {Zitrin}, Adi and {Atek}, Hakim and {Coe}, Dan and {Dayal}, Pratika and {van Dokkum}, Pieter and {Feldmann}, Robert and {Forster Schreiber}, Natascha and {Franx}, Marijn and {Fujimoto}, Seiji and {Fudamoto}, Yoshinobu and {Glazebrook}, Karl and {de Graaff}, Anna and {Greene}, Jenny E. and {Juneau}, Stephanie and {Kassin}, Susan and {Kriek}, Mariska and {Khullar}, Gourav and {Maseda}, Michael and {Mowla}, Lamiya A. and {Muzzin}, Adam and {Nanayakkara}, Themiya and {Nelson}, Erica J. and {Oesch}, Pascal A. and {Pacifici}, Camilla and {Papovich}, Casey and {Setton}, David and {Shapley}, Alice E. and {Smit}, Renske and {Stefanon}, Mauro and {Taylor}, Edward N. and {Weibel}, Andrea and {Williams}, Christina C.},
->        title = "{The UNCOVER Survey: A first-look HST+JWST catalog of 50,000 galaxies near Abell 2744 and beyond}",
->      journal = {arXiv e-prints},
->     keywords = {Astrophysics - Astrophysics of Galaxies},
->         year = 2023,
->        month = jan,
->          eid = {arXiv:2301.02671},
->        pages = {arXiv:2301.02671},
->          doi = {10.48550/arXiv.2301.02671},
->archivePrefix = {arXiv},
->       eprint = {2301.02671},
-> primaryClass = {astro-ph.GA},
->       adsurl = {https://ui.adsabs.harvard.edu/abs/2023arXiv230102671W},
->      adsnote = {Provided by the SAO/NASA Astrophysics Data System}
->}
+## Quick start
+
+```bash
+git clone https://github.com/astrowhit/aperpy.git
+cd aperpy
+pip install -r requirements.txt
+```
+
+1. Copy `config/config.py` to a folder of your own, and set your paths, bands and detection images.
+   `config/config_example.py` is a complete example.
+2. Copy `bin/example.py`, point it to your config, and switch on the steps you want.
+3. Run it: `python my_run.py`.
+
+You also need the [SFD dust maps](https://github.com/kbarbary/sfddata). The
+[quickstart](https://aperpy.readthedocs.io/en/latest/quickstart.html) explains each step.
+
+## Where to find what
+
+| I want to… | Page |
+|---|---|
+| understand the columns and flags of a catalog | [Catalog contents](https://aperpy.readthedocs.io/en/latest/catalogs.html) |
+| know how total fluxes and uncertainties are measured | [Photometry](https://aperpy.readthedocs.io/en/latest/photometry.html) |
+| look up a setting | [Configuration](https://aperpy.readthedocs.io/en/latest/configuration.html) |
+| check how to name my bands | [Bands and encircled energies](https://aperpy.readthedocs.io/en/latest/bands.html) |
+
+## Citing
+
+If you use aperpy, please cite
+[Weaver et al. (2024), ApJS, 270, 7](https://ui.adsabs.harvard.edu/abs/2024ApJS..270....7W/abstract). The
+[BibTeX entry](https://aperpy.readthedocs.io/en/latest/citing.html) is in the documentation.
+
+The method follows mainly [Whitaker et al. (2011)](https://ui.adsabs.harvard.edu/abs/2011ApJ...735...86W/abstract) and
+[Labbé et al. (2003)](https://ui.adsabs.harvard.edu/abs/2003AJ....125.1107L/abstract). aperpy relies on SEP
+([Barbary 2016](https://ui.adsabs.harvard.edu/abs/2016JOSS....1...58B/abstract)) and EAZY
+([Brammer et al. 2008](https://ui.adsabs.harvard.edu/abs/2008ApJ...686.1503B/abstract)).
+
+## Contact
+
+aperpy is under active development, and we strongly recommend that you get in touch before you start:
+[john.weaver.astro@gmail.com](mailto:john.weaver.astro@gmail.com). Questions, bug reports and pull requests are welcome.
+The authors are listed in [AUTHORS.md](AUTHORS.md).

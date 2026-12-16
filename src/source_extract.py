@@ -9,7 +9,7 @@ import os, sys, glob
 from astropy.convolution import Gaussian2DKernel, Tophat2DKernel
 from regions import EllipseSkyRegion, Regions
 from webb_tools import empty_apertures, fit_apercurve, compute_isofluxes, find_friends, crossmatch
-from band_files import find_band_file
+from band_files import find_band_file, find_band_files
 import gc
 import hashlib, json
 
@@ -327,20 +327,34 @@ del deterr
 if FILTERS is None:
     sys.exit()
 
+def image_files(band, use_kernel):
+    # the images that the photometry of `band` is measured on; those that no longer exist are left out
+    if use_kernel != 'None':
+        files = find_band_files(DIR_OUTPUT, band, f'sci{SKYEXT}_{use_kernel}-matched')
+        files += find_band_files(DIR_OUTPUT, band, f'wht_{use_kernel}-matched')
+    else:
+        files = find_band_files(DIR_IMAGES if SKYEXT == '' else DIR_OUTPUT, band, f'sci{SKYEXT}')
+        files += find_band_files(DIR_IMAGES, band, 'wht')
+    return files
+
+def is_current(outputs, inputs):
+    # all outputs exist and none is older than any input
+    return all(os.path.exists(p) for p in outputs) and \
+        min(os.path.getmtime(p) for p in outputs) >= max([os.path.getmtime(p) for p in inputs], default=0)
+
 PATH_KRONSCI = None
 if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
     print(f"Constructing a noise-equalized co-add for Kron measurements based on {KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]]}")
     outpath = os.path.join(FULLDIR_CATALOGS, f'{DET_NICKNAME}_KRON_K{KERNEL}')
-    trypath = f'{outpath}_optavg.fits'
+    PATH_KRONSCI = f'{outpath}_optavg.fits'
+    PATH_KRONERR = f'{outpath}_opterr.fits' # 1-sigma uncertainty
     if IS_COMPRESSED:
-        trypath += '.gz'
-    if os.path.exists(trypath):
-        print('Kron image exists! I will use the existing one...')
-        PATH_KRONSCI = f'{outpath}_optavg.fits' # inverse variance image!!!
-        PATH_KRONERR = f'{outpath}_opterr.fits' # inverse variance image!!!
-        if IS_COMPRESSED:
-            PATH_KRONSCI += '.gz'
-            PATH_KRONERR += '.gz'
+        PATH_KRONSCI += '.gz'
+        PATH_KRONERR += '.gz'
+    kron_inputs = [p for band in KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]] for p in image_files(band, KERNEL)]
+    if not OVERWRITE and is_current([PATH_KRONSCI, PATH_KRONERR], kron_inputs):
+        print('Kron image exists and is newer than its input images! I will use the existing one...\n'
+              'Check OVERWRITE param in config if this is not the desired effect.')
     else:
         from build_detection import noise_equalized
         science_fnames = {}
@@ -359,12 +373,7 @@ if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
         noise_equalized(KRON_COMBINED_BANDS[DET_NICKNAME.split('_')[0]], outpath,
                         science_fnames= science_fnames,
                         weight_fnames= weight_fnames,
-                        is_compressed=IS_COMPRESSED)
-        PATH_KRONSCI = f'{outpath}_optavg.fits' # inverse variance image!!!
-        PATH_KRONERR = f'{outpath}_opterr.fits' # inverse variance image!!!
-        if IS_COMPRESSED:
-            PATH_KRONSCI += '.gz'
-            PATH_KRONERR += '.gz'
+                        is_compressed=IS_COMPRESSED, overwrite=True)
         print(f'Wrote Kron image to {PATH_KRONSCI}')
 
 
@@ -390,11 +399,13 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
     for use_kernel in ('None', KERNEL):
 
         photcatalog_name = os.path.join(FULLDIR_CATALOGS, f'{PHOT_NICKNAME}_{DET_NICKNAME}_K{use_kernel}_PHOT_CATALOG.fits')
-        # reuse only a catalog made from the current detection (newer than the DET_CATALOG): IDs change when it is redone
+        # reuse only a catalog newer than the DET_CATALOG (IDs change when the detection is redone) and than its images
+        phot_inputs = [PATH_KRONSCI, PATH_KRONERR] if PHOT_NICKNAME == KRON_MATCH_BAND \
+            else image_files(PHOT_NICKNAME, use_kernel)
         phot_exists = os.path.exists(photcatalog_name)
-        phot_current = phot_exists and os.path.getmtime(photcatalog_name) >= os.path.getmtime(PATH_DETCATALOG)
+        phot_current = is_current([photcatalog_name], [PATH_DETCATALOG] + phot_inputs)
         if phot_exists and not phot_current:
-            print(f'{os.path.basename(photcatalog_name)} is older than {DETCATALOG_NAME}: remaking it.')
+            print(f'{os.path.basename(photcatalog_name)} is older than {DETCATALOG_NAME} or its images: remaking it.')
         if not OVERWRITE and phot_current:
             print(f'{PHOT_NICKNAME}_{DET_NICKNAME}_K{use_kernel}_PHOT_CATALOG exists, ' 
                   'I will not overwrite.\nCheck OVERWRITE param in config '
