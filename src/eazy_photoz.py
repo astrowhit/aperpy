@@ -151,9 +151,19 @@ params['N_MIN_COLORS'] = 2
 params['Z_COLUMN'] = 'z_phot'
 params['USE_ZSPEC_FOR_REST'] = 'n'
 
+# T. Harvey's audit fixes exist only in the jit fork (eazy.fixes, switched by the AUDIT_FIXES parameter). A fork
+# checkout from before the audit has no eazy.fixes and silently ignores AUDIT_FIXES, so refuse to run with the
+# fixes requested there; after PhotoZ is set up, the setting is checked again on the objects it built.
+EAZY_FIXES = bool(getattr(config, 'EAZY_FIXES', False))
 if BACKEND == 'jit':
-    EAZY_FIXES = getattr(config, 'EAZY_FIXES', False)
+    import importlib.util
+    if EAZY_FIXES and importlib.util.find_spec('eazy.fixes') is None:
+        raise RuntimeError(f'EAZY_FIXES=True, but the eazy at {os.path.dirname(eazy.__file__)} has no audit fixes '
+                           '(no eazy.fixes module): update the fork, or set EAZY_FIXES=False')
     params['AUDIT_FIXES'] = 'y' if EAZY_FIXES else 'n'
+elif EAZY_FIXES:
+    print('EAZY_FIXES=True applies only to the jit backend: standard eazy-py runs without the audit fixes.')
+FIXES_TAG = params['AUDIT_FIXES'] if BACKEND == 'jit' else 'none'   # recorded in the zout header (EZFIXES)
 
 UBVJ_FILTERS = [153,154,155,161] # Maiz-Appellaniz & 2MASS
 
@@ -186,13 +196,66 @@ print(f'Templates: {TEMPLATES} -> {params["TEMPLATES_FILE"]}')
 
 params['VERBOSITY'] = 1
 
-# from astropy.cosmology import WMAP9
+# Fit settings that the zout file name does not record. They are written to the zout header, and an existing zout
+# made with different settings is refit rather than reused (like DETHASH for the detection). The prior file and
+# filter only matter when the prior is applied, so they are 'none' when it is not.
+FIT_SETTINGS = {
+                'EZFIXES': (FIXES_TAG, 'jit fork audit fixes (none: standard backend)'),
+                'EZPRIOR': (params['APPLY_PRIOR'], 'apparent-magnitude prior applied'),
+                'EZPRFILE': (os.path.basename(params['PRIOR_FILE']) if MAG_PRIOR else 'none', 'magnitude prior file'),
+                'EZPRFILT': (params['PRIOR_FILTER'] if MAG_PRIOR else 'none',
+                            f'magnitude prior filter (f_{PRIOR_FILTER.lower()})' if MAG_PRIOR else 'magnitude prior filter'),
+               }
+
+def recorded_fit_settings(path):
+    # the settings an existing zout was made with; None where it cannot be told
+    from astropy.io import fits
+    import re
+    h = fits.getheader(path, 1)
+    rec = {k: h.get(k, None) for k in FIT_SETTINGS}
+    if rec['EZFIXES'] is None:
+        # made before the EZFIXES card: taken to be without the fixes (refit when they are requested)
+        rec['EZFIXES'] = 'n' if BACKEND == 'jit' else 'none'
+    if rec['EZPRIOR'] is None and 'PRIOR' in h:
+        # made before the EZPRIOR cards: eazy's own PRIOR card says whether the prior was applied, and its comment
+        # names the prior file; the prior filter was not recorded
+        rec['EZPRIOR'] = 'y' if h['PRIOR'] else 'n'
+        if not h['PRIOR']:
+            rec['EZPRFILE'] = rec['EZPRFILT'] = 'none'
+        else:
+            m = re.search(r'\((.+)\)', h.comments['PRIOR'])
+            rec['EZPRFILE'] = os.path.basename(m.group(1)) if m else None
+    return rec
+
 print(zout_name)
-if OVERWRITE or not os.path.exists(zout_name):
+RERUN_SETTINGS = False
+if not OVERWRITE and os.path.exists(zout_name):
+    made_with = recorded_fit_settings(zout_name)
+    changed = [f'{k} {"unknown" if made_with[k] is None else made_with[k]} -> {v}'
+               for k, (v, _) in FIT_SETTINGS.items() if made_with[k] != v]
+    if changed:
+        print(f'{os.path.basename(zout_name)} was made with other fit settings ({"; ".join(changed)}): '
+              f'rerunning EAzY.')
+        RERUN_SETTINGS = True
+if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
     ez = eazy.photoz.PhotoZ(param_file=None,  #cosmology=WMAP9,
                                 translate_file=translate_file,
                                 zeropoint_file=None, params=params,
                                 load_prior=False, load_products=False)
+
+    if BACKEND == 'jit':
+        # the fixes actually in use: the PhotoZ object, and the templates and template grid it built (each stores
+        # the setting it was created with)
+        built = {'PhotoZ': ez.audit_fixes}
+        built.update({f'template {i}': t.audit_fixes for i, t in enumerate(getattr(ez, 'templates', []))
+                      if 'audit_fixes' in getattr(t, '__dict__', {})})
+        if 'audit_fixes' in getattr(getattr(ez, 'tempfilt', None), '__dict__', {}):
+            built['template grid'] = ez.tempfilt.audit_fixes
+        wrong = [k for k, v in built.items() if bool(v) != EAZY_FIXES]
+        if wrong:
+            raise RuntimeError(f'EAZY_FIXES = {EAZY_FIXES}, but the audit fixes are {not EAZY_FIXES} in: '
+                               f'{", ".join(wrong)}')
+        print(f'EAZY audit fixes: {"on" if EAZY_FIXES else "off"} (checked on {len(built)} objects)')
 
     print(ez.cosmology)
 
@@ -354,6 +417,7 @@ if 'z_ml_edge' in zout.colnames:
     eazy_ok &= zout['z_ml_edge'] == 0
 zout['flag_eazy'] = np.where(eazy_ok, 1, 0)
 zout.meta['EZBACKND'] = BACKEND
+zout.meta.update(FIT_SETTINGS)   # EZFIXES, EZPRIOR, EZPRFILE, EZPRFILT
 zout.meta['EZVERSN'] = str(eazy.__version__)
 
 zout.write(os.path.join(FULLDIR_CATALOGS, zout_name), overwrite=True)
