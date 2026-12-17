@@ -87,6 +87,9 @@ MAG_PRIOR = getattr(config, 'MAG_PRIOR', False)
 
 DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
+EAZY_PLOT_DIR = os.path.join(FULLDIR_CATALOGS, 'figures/eazy/')
+os.makedirs(EAZY_PLOT_DIR, exist_ok=True)
+ZPITER_PLOT_DIR = os.path.join(EAZY_PLOT_DIR, 'zpiter/')   # zeropoint-iteration diagnostic pngs
 
 translate_file = os.path.join(DIR_CONFIG, TRANSLATE_FNAME)
 tr = TranslateFile(translate_file)
@@ -267,6 +270,13 @@ if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
 
     ez.param.params['VERBOSITY'] = 1.
 
+    # EAZY names the pngs it saves during the zeropoint iteration (iterate_zp_templates: _zp_NNN.png,
+    # spatial_statistics: one per band) after MAIN_OUTPUT_FILE, so point it into ZPITER_PLOT_DIR while iterating
+    main_output_file = ez.param.params['MAIN_OUTPUT_FILE']
+    if ITERATE_ZP or ITERATE_ZP_LIKE_GABE:
+        os.makedirs(ZPITER_PLOT_DIR, exist_ok=True)
+        ez.param.params['MAIN_OUTPUT_FILE'] = os.path.join(ZPITER_PLOT_DIR, os.path.basename(main_output_file))
+
     if ITERATE_ZP:
         for iter in range(NITER):
             print('Iteration: ', iter)
@@ -296,7 +306,7 @@ if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
 
             #spatial zeropoints
             if (zp_iter > 1):
-                ez.spatial_statistics(apply=True, close=False, cmap='cubehelix', nbin=(25, 25),
+                ez.spatial_statistics(apply=True, cmap='cubehelix', nbin=(25, 25), close=True,
                                         catalog_mask=bright, save_results=False)
 
             print('# ix filt f_number zp')
@@ -310,6 +320,8 @@ if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
                             update_templates=False)
 
             _.savefig(f"{ez.param['MAIN_OUTPUT_FILE']}.residuals.{zp_iter:03d}.png")
+
+    ez.param.params['MAIN_OUTPUT_FILE'] = main_output_file   # the h5 and other outputs stay in FULLDIR_CATALOGS
 
     # Turn off error corrections derived above
     # ez.efnu = ez.efnu_orig
@@ -340,7 +352,7 @@ if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
         ez.zphot_zspec(include_errors=False, zmax=np.nanmax(ez.cat['z_spec'])+1e-16,
                        selection=comp_sel, title=PROJECT.upper())
         fig = plt.gcf()
-        fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}.photoz-specz.pdf'))
+        fig.savefig(os.path.join(EAZY_PLOT_DIR, f'{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}.photoz-specz.pdf'))
 
 
 else:
@@ -374,7 +386,7 @@ else:
                         selection=selection, min_zphot=0.02, 
                         zmin=0, zmax=np.nanmax(pcat['z_spec'])+1e-16)
     fig = plt.gcf()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}.photoz-specz.pdf'))
+    fig.savefig(os.path.join(EAZY_PLOT_DIR, f'{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}.photoz-specz.pdf'))
     del pcat
     del ezcat
     sys.exit()
@@ -470,7 +482,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
     ax.set(xlim=(0.1, 5), xlabel='Observed Wavelength ($\\mu$m)', ylabel=ylabel)
 
     fig.tight_layout()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_{fname}.pdf'))
+    fig.savefig(os.path.join(EAZY_PLOT_DIR, f'{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_{fname}.pdf'))
 
 
 # 2. mod - obs vs. z, per band
@@ -523,7 +535,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         ax.text(0.65, 0.8, f'$\\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
 
     fig.tight_layout()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_{fname}.pdf'))
+    fig.savefig(os.path.join(EAZY_PLOT_DIR, f'{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_{fname}.pdf'))
 
 
 
@@ -583,7 +595,7 @@ for test, ylabel, fname in zip((rel_diff, ztest, dmag),
         ax.text(0.65, 0.8, f'$\\Delta={delta:2.3f}$', transform=ax.transAxes, fontsize=15)
 
     fig.tight_layout()
-    fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_{fname}.pdf'))
+    fig.savefig(os.path.join(EAZY_PLOT_DIR, f'{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_{fname}.pdf'))
 
 # Basic properties
 
@@ -617,4 +629,4 @@ axes[3].set(xlabel=MATCH_BAND.upper())
 axes[3].semilogy()
 
 fig.tight_layout()
-fig.savefig(os.path.join(FULLDIR_CATALOGS, f'figures/{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_properties_scatter.pdf'))
+fig.savefig(os.path.join(EAZY_PLOT_DIR, f'{PROJECT}_{VERSION}_{DET_NICKNAME.split("_")[0]}_K{KERNEL}_{nickname}_{is_zpiter}CATALOG_{TEMPLATE_TAG}_properties_scatter.pdf'))

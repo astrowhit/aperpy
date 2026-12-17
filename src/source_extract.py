@@ -390,7 +390,7 @@ if (KERNEL != 'None') & (USE_COMBINED_KRON_IMAGE):
     KRON_MATCH_BAND = 'KRON'
     USE_FILTERS = [KRON_MATCH_BAND, ] + list(FILTERS)
 
-USE_APERS = PHOT_APER
+USE_APERS = list(PHOT_APER)
 if (KRON_SUBAPER_MAX is not None) & (KRON_MASKBLENDS):
     USE_APERS.append(KRON_SUBAPER_MAX)
 
@@ -700,7 +700,7 @@ for ind, PHOT_NICKNAME in enumerate(USE_FILTERS):
             catalog['SRC_MEANEXP'] = srcmeanexp
 
         # COMPUTE EMPTY APERTURE ERRORS + SAVE TO MASTER FILE
-        empty_aper = list(USE_APERS)+list(PHOT_EMPTYAPER_DIAMS)
+        empty_aper = list(PHOT_APER)+list(PHOT_EMPTYAPER_DIAMS)
         empty_aper = np.sort(empty_aper)
         plotname = os.path.join(FULLDIR_CATALOGS, f'figures/{PHOT_NICKNAME}_K{use_kernel}_emptyaper.pdf')
         noise_equal = photsci * np.sqrt(photwht)

@@ -339,7 +339,7 @@ def empty_apertures(img, wht, segmap, N=int(1E6), aper=[0.35, 0.7, 2.0], pixscl=
     # measure moments + percentiles; AD test
     for i, diam in enumerate(aper):
         area = np.pi * aperrad[i]**2  # pix^2
-        phot = output[f'aperture_sum_{i}'] * zpt_factor * area / (area - maskedarea[f'aperture_sum_{i}'])
+        phot = output[f'aperture_sum_{i}'] * area / (area - maskedarea[f'aperture_sum_{i}'])
         aperstats[diam] = {}
 
         aperstats[diam]['phot'] = phot
