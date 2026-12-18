@@ -486,7 +486,7 @@ def reuse_images(version_old, version_new, path_old, path_new=None,
         os.makedirs(os.path.join(trypath_new, 'output/star_masks/'), exist_ok=True)
         images = glob.glob(os.path.join(trypath_old, 'output/star_masks/*'))
         for image in images:
-            image_new = image.replace(trypath_old, trypath_new)
+            image_new = image.replace(trypath_old, trypath_new).replace(version_old, version_new)
             if not os.path.exists(image_new):
                 os.symlink(image, image_new)
 
