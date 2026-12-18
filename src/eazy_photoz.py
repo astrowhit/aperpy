@@ -89,7 +89,10 @@ DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
 FULLDIR_CATALOGS = os.path.join(DIR_CATALOGS, f'{DET_NICKNAME}_{DET_TYPE}/{KERNEL}/')
 EAZY_PLOT_DIR = os.path.join(FULLDIR_CATALOGS, 'figures/eazy/')
 os.makedirs(EAZY_PLOT_DIR, exist_ok=True)
-ZPITER_PLOT_DIR = os.path.join(EAZY_PLOT_DIR, 'zpiter/')   # zeropoint-iteration diagnostic pngs
+# zeropoint-iteration diagnostic pngs
+ZPITER_PLOT_DIR = os.path.join(EAZY_PLOT_DIR, 'zpiter/')
+# zeropoint-iteration spatial offsets
+ZPSPATIAL_PLOT_DIR = os.path.join(ZPITER_PLOT_DIR, 'spatial_offsets/')   
 
 translate_file = os.path.join(DIR_CONFIG, TRANSLATE_FNAME)
 tr = TranslateFile(translate_file)
@@ -104,11 +107,13 @@ if APERSIZE != 'SUPER':
 else:
     nickname = 'SUPER'
 
-is_zpiter = ''
-if ITERATE_ZP | ITERATE_ZP_LIKE_GABE:
-    is_zpiter = 'zpiter_'
-
 if ITERATE_ZP_LIKE_GABE: ITERATE_ZP = False
+
+is_zpiter = ''
+if ITERATE_ZP:
+    is_zpiter = 'zpiter_'
+elif ITERATE_ZP_LIKE_GABE:
+    is_zpiter = 'zpi-spatial_'
 
 catalog_path = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_CATALOG.fits")
 catalog = Table.read(catalog_path)
@@ -135,7 +140,6 @@ zout_name = os.path.join(FULLDIR_CATALOGS, f'{PROJECT}_{VERSION}_{DET_NICKNAME.s
 if MAG_PRIOR:
     params['APPLY_PRIOR'] = 'y'
     PRIOR_FILE = getattr(config, 'PRIOR_FILE', 'F160W')
-    PRIOR_FILTER = getattr(config, 'PRIOR_FILTER', 'f160w')
     if PRIOR_FILE.upper() == 'F160W':
         params['PRIOR_FILE'] = f'templates/prior_F160W_TAO.dat'
     elif PRIOR_FILE.upper() == 'K':
@@ -144,9 +148,12 @@ if MAG_PRIOR:
         params['PRIOR_FILE'] = f'templates/prior_R_extend.dat'
     else:
         raise ValueError(f'PRIOR_FILE {PRIOR_FILE.upper()} unknown; known: F160W, K, or R')
-    params['PRIOR_FILTER'] = int(tr.trans[f'f_{PRIOR_FILTER.lower()}'][1:])
 else:
     params['APPLY_PRIOR'] = 'n'
+# the prior filter is still used for things like ZP iteration even if mag prior is off
+# default to f160w if not set
+PRIOR_FILTER = getattr(config, 'PRIOR_FILTER', 'f160w')
+params['PRIOR_FILTER'] = int(tr.trans[f'f_{PRIOR_FILTER.lower()}'][1:])
 params['PRIOR_ABZP'] = TARGET_ZP
 params['MW_EBV'] = 0.0
 params['CAT_HAS_EXTCORR'] = 'y'
@@ -270,14 +277,14 @@ if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
 
     ez.param.params['VERBOSITY'] = 1.
 
-    # EAZY names the pngs it saves during the zeropoint iteration (iterate_zp_templates: _zp_NNN.png,
-    # spatial_statistics: one per band) after MAIN_OUTPUT_FILE, so point it into ZPITER_PLOT_DIR while iterating
+    
     main_output_file = ez.param.params['MAIN_OUTPUT_FILE']
-    if ITERATE_ZP or ITERATE_ZP_LIKE_GABE:
-        os.makedirs(ZPITER_PLOT_DIR, exist_ok=True)
-        ez.param.params['MAIN_OUTPUT_FILE'] = os.path.join(ZPITER_PLOT_DIR, os.path.basename(main_output_file))
 
     if ITERATE_ZP:
+        # EAZY names the pngs it saves during the zeropoint iteration (_zp_NNN.png)
+        # after MAIN_OUTPUT_FILE, so point it into ZPITER_PLOT_DIR while iterating
+        os.makedirs(ZPITER_PLOT_DIR, exist_ok=True)
+        ez.param.params['MAIN_OUTPUT_FILE'] = os.path.join(ZPITER_PLOT_DIR, os.path.basename(main_output_file))
         for iter in range(NITER):
             print('Iteration: ', iter)
 
@@ -290,14 +297,21 @@ if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
                                     NBIN=NBIN, get_spatial_offset=False)
 
     if ITERATE_ZP_LIKE_GABE:
-        # bright-source bspline residual iteration (G. Brammer's recipe); reference filter is MATCH_BAND
+        # save spatial offsets specifically to another sub-directory
+        os.makedirs(ZPSPATIAL_PLOT_DIR, exist_ok=True)
+        
+        # bright-source bspline residual iteration (G. Brammer's recipe)
         bright = (TARGET_ZP - 2.5*np.log10(ez.cat[f'f_{MATCH_BAND}']) ) < 26
         bright &= ez.cat['use_phot'] == 1
-        ref_filter = ez.f_numbers[list(ez.flux_columns).index(f'f_{MATCH_BAND}')]
+        # reference filter is PRIOR_FILTER if set, defaults to MATCH_BAND
+        REF_BAND = getattr(config, 'PRIOR_FILTER', MATCH_BAND).lower()
+        ref_filter = ez.f_numbers[list(ez.flux_columns).index(f'f_{REF_BAND}')]
         zp_iter = 0
         ez.fit_catalog(n_proc=8, selection=bright, **FIT_KWARGS)
 
         while zp_iter < 3:
+            # switch to spatial offset directory
+            ez.param.params['MAIN_OUTPUT_FILE'] = os.path.join(ZPSPATIAL_PLOT_DIR, os.path.basename(main_output_file))
             zp_iter += 1
 
             _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=True, selection=bright,
@@ -307,7 +321,7 @@ if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
             #spatial zeropoints
             if (zp_iter > 1):
                 ez.spatial_statistics(apply=True, cmap='cubehelix', nbin=(25, 25), close=True,
-                                        catalog_mask=bright, save_results=False)
+                                        catalog_mask=bright, save_results=False, output_suffix=f'.{zp_iter:03d}')
 
             print('# ix filt f_number zp')
             print(f'# iter {zp_iter}')
@@ -319,7 +333,9 @@ if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
             _ = ez.residuals(ref_filter=ref_filter, use_bspline=True, update_zeropoints=False, selection=bright,
                             update_templates=False)
 
-            _.savefig(f"{ez.param['MAIN_OUTPUT_FILE']}.residuals.{zp_iter:03d}.png")
+            # switch to zpiter directory
+            ez.param.params['MAIN_OUTPUT_FILE'] = os.path.join(ZPITER_PLOT_DIR, os.path.basename(main_output_file))
+            _.savefig(f"{ez.param.params['MAIN_OUTPUT_FILE']}.residuals.{zp_iter:03d}.png")
 
     ez.param.params['MAIN_OUTPUT_FILE'] = main_output_file   # the h5 and other outputs stay in FULLDIR_CATALOGS
 

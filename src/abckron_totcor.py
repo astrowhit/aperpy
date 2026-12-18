@@ -45,8 +45,8 @@ Checks, always logged; with --apply rescale or aper a failed check stops the ste
     (d) integrity         after --apply: units and masks kept, rows without a value unchanged, no finite flux becomes
                           non-finite, no positive flux becomes non-positive
 
-Rows without a value keep their fluxes. ABC-Kron's diagnostic report (HTML and figures) is written next to the output
-catalog unless --no-report is given.
+Rows without a value keep their fluxes. ABC-Kron's diagnostic report (HTML and figures) is written to abckron_report/ next to
+the output catalog unless --no-report is given.
 
 Two ways to use it:
 
@@ -442,7 +442,7 @@ def main(argv: list[str] | None = None) -> None:
     out = args.out or products.catalog.with_name(products.catalog.stem.replace("_kron", "") + '_abckron.fits')
     apcols = list(cfg.aperture_columns)
     keep = ("det_id", "cat_id", "cat_match_dist", "x", "y", "selected", *apcols)
-    report_dir = None if args.no_report else out.with_name(out.stem + "_report")
+    report_dir = None if args.no_report else out.with_name("abckron_report")
     totals = abckron.catalog_totals(cfg, model, keep=keep, report_dir=report_dir)
     if args.abckron_config is None and not args.keep_uncompressed:
         abckron_inputs.remove_uncompressed(work_dir / "inputs")    # ABC-Kron is done with the images
