@@ -13,7 +13,10 @@ import subprocess
 from pathlib import Path
 from typing import Any
 import numpy as np
-from build_detection import detection_kernel
+try:  # run from src/ (pipeline scripts) or with src/ on sys.path
+    from build_detection import detection_kernel
+except ImportError:  # imported as a package module, e.g. 'from src.webb_tools import psf_cog'
+    from .build_detection import detection_kernel
 
 APERPY_DIR = Path(__file__).resolve().parents[1]
 DETECTION_KEYS = ('thresh', 'minarea', 'kerneltype', 'kernelfwhm', 'kernelsize', 'deblend_nthresh', 'deblend_cont',

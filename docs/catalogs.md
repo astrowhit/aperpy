@@ -101,11 +101,14 @@ catalog was made. For example:
 |---|---|
 | `APERPY` | commit of aperpy; `+dirty` means there were uncommitted changes |
 | `DETBANDS`, `DETMETH`, `DETTHRSH` | detection bands, method and threshold |
+| `DETSMTH`, `DETSFACT` | chi-mean smoothing, and the factor `thresh` was multiplied by |
 | `BACKTYPE`, `BACKPARS` | background subtraction |
 | `MATCHBND`, `PHOTAPER` | PSF-matching band and apertures |
 | `KRONIMG`, `KRONRULE` | bands of the Kron image and the rule for blends |
 | `MW_CORR` | type of Galactic extinction correction |
 | `WFCCORR` | `True` if the WFC3/IR correction was applied |
+| `ABCAPPLY`, `ABCNSRC`, `ABCWRKS` | with `USE_ABCKRON`: how ABC-Kron is applied, and its number of injections and processes |
+| `TOTCOR`, `ABCKAPP`, `ABCKSRC`, `ABCKMOD`, `ABCKCHK` | after ABC-Kron: which correction is in `f_X`, how it was applied, a fingerprint of the corrected photometry, the model, and the result of the checks |
 
 ```python
 from astropy.io import fits
@@ -113,4 +116,5 @@ from astropy.io import fits
 print(repr(fits.getheader('PROJECT_v0.0.1_LW_Kf444w_SUPER_CATALOG.fits', 1)))
 ```
 
-{py:func}`catalog_meta.run_meta` writes these entries.
+Each entry has a comment that explains it. {py:func}`catalog_meta.run_meta` writes these entries, and
+{py:func}`catalog_meta.read_table` reads a catalog with the comments.

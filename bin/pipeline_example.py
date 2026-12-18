@@ -58,8 +58,10 @@ if run_eazy:
     # Run eazy-photoz 
     for det_nickname in DETECTION_NICKNAMES:
         for kern in KERNELS:
-            for APER in EAZY_APERS:
+            for aper in EAZY_APERS:
                 for template in TEMPLATE_SETS:
-                    for backend in EAZY_BACKENDS:
-                        run(f'python {PATH_APERPY}/eazy_photoz.py {DIR_CONFIG} {det_nickname} {kern} {APER} {template} {ITERATE_ZP} {backend}')
+                    for izp in ITERATE_ZP:
+                        for backend in EAZY_BACKENDS:
+                            print(det_nickname, kern, aper, template, izp, backend)
+                            run(f'python {PATH_APERPY}/eazy_photoz.py {DIR_CONFIG} {det_nickname} {kern} {aper} {template} {izp} {backend}')
 

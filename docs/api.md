@@ -43,6 +43,7 @@ This is a selection of the functions that have documentation.
 .. autofunction:: webb_tools.crossmatch
 .. autofunction:: catalog_meta.run_meta
 .. autofunction:: catalog_meta.aperpy_commit
+.. autofunction:: catalog_meta.read_table
 .. autofunction:: abckron_totcor.abckron_totcor
 .. autofunction:: abckron_totcor.catalog_fingerprint
 ```

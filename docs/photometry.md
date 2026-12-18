@@ -69,6 +69,10 @@ $$
 
 where $w$ is the median weight in the 9 × 9 pixels around the source.
 
+The apertures are measured at the diameters in `PHOT_APER` and `PHOT_EMPTYAPER_DIAMS`. Their positions are free of
+sources out to `SCI_APER`. In larger apertures, pixels of sources are masked and the flux is scaled to the full area;
+apertures with more than 5% of their area masked are left out.
+
 :::{note}
 - No separate term for the photon noise of the source is added. If your weight maps do not include it, uncertainties of
   bright sources are underestimated.
@@ -130,7 +134,9 @@ sources into your images, and learns from them how the measured fluxes relate to
 
 With `'rescale'`, a source without an ABC-Kron value keeps its original correction, and its `tot_cor_err` is NaN. The
 Kron-ellipse flux (`fauto_KRON`) is removed from the catalog. The catalog before ABC-Kron is kept as
-`*_SUPER_CATALOG_kron.fits`, and the one with all ABC-Kron columns as `*_SUPER_CATALOG_abckron.fits`.
+`*_SUPER_CATALOG_kron.fits`, and the one with all ABC-Kron columns as `*_SUPER_CATALOG_abckron.fits`. ABC-Kron's
+diagnostic report (HTML and figures) is in `abckron_report/`. An existing `*_SUPER_CATALOG_abckron.fits` is reused if it
+was made with the same `ABCKRON_APPLY` from the same SUPER photometry.
 
 It needs:
 
@@ -141,7 +147,14 @@ It needs:
 
 The calibration takes most of the time: about 13.5 minutes with 8 processes for 96,000 injections
 (`ABCKRON_N_INJECT`). It is saved and reused as long as the settings stay the same, even if the images have changed, so
-delete the `abckron/` folder after replacing images. You can also give a calibrated model in `ABCKRON_MODEL`.
+delete the `abckron/` folder after replacing images. `ABCKRON_N_INJECT` and `ABCKRON_WORKERS` count as settings, so
+changing either calibrates again. You can also give a calibrated model in `ABCKRON_MODEL`.
+
+The injection processes (`ABCKRON_WORKERS`, default 8) memory-map the Kron and detection images, which gzipped images
+do not allow. With `IS_COMPRESSED = True`, the step therefore first writes uncompressed copies of the four images to
+`abckron/inputs/`, and deletes them when it has finished; `ABCKRON_KEEP_UNCOMPRESSED = True` keeps them for the next
+run. The copies need as much disk space as the uncompressed images, and the step stops before writing them if there is
+not enough. Fewer workers need less memory, but take longer.
 
 Before it rescales any flux, the step checks the catalog for consistency, and stops without writing if a check fails. The
 log says which.

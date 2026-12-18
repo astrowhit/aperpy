@@ -40,7 +40,7 @@ pip install -r requirements.txt
 
 1. Copy `config/config.py` to a folder of your own, and set your paths, bands and detection images.
    `config/config_example.py` is a complete example.
-2. Copy `bin/example.py`, point it to your config, and switch on the steps you want.
+2. Copy `bin/pipeline_example.py`, point it to your config, and switch on the steps you want.
 3. Run it: `python my_run.py`.
 
 You also need the [SFD dust maps](https://github.com/kbarbary/sfddata). The

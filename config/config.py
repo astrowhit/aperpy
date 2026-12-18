@@ -232,10 +232,6 @@ for filt in FILTERS:
 
 ### PHOTOZ
 TRANSLATE_FNAME = '/path/to/eazy.translate'
-ITERATE_ZP = False
-# bright-source bspline residual iteration in eazy_photoz.py (reference filter is MATCH_BAND)
-# EXPERTS ONLY
-ITERATE_ZP_LIKE_GABE = False
 EAZY_FLOOR = False
 MAG_PRIOR = False # use the eazy magnitude prior; off by default (False if unset)
 PRIOR_FILE = 'F160W' # eazy prior template filter (F160W, K, R); read only if MAG_PRIOR
@@ -246,6 +242,11 @@ EAZY_BACKENDS = ['standard',] # ['standard', 'jit'] (['standard'] if unset)
 EAZY_JIT_PATH = None # directories put first on sys.path for 'jit' (fork checkout, numba site dir); None = fork installed
 EAZY_JIT_THREADS = None # numba threads for 'jit'; None = all cores (overrides a pipeline-wide NUMBA_NUM_THREADS=1)
 EAZY_FIXES = False # Turn on T. Harvey's EAzY fixes
+# ZP iteration options:
+# 'none' = no zp iteration, 'iterate' = simple zp iteration
+# 'iterate_spatial' = bright-source bspline residual iteration in eazy_photoz.py
+#    (EXPERTS ONLY, reference filter is PRIOR_FILTER if set, defaults to MATCH_BAND)
+ITERATE_ZP = ['none',]
 TEMPLATE_SETS = ('fsps_full', 'sfhz')
 EAZY_APERS = ['SUPER', 0.32] #Catalogs to run eazy on
 SN_LIM_EAZY = 5 # S/N cutoff for comparing EAzY photo-z to spec-z
@@ -305,7 +306,6 @@ EXTERNALSTARS_XMATCH_RADIUS = 0.7*u.arcsec
 # COVERAGE FLAGS (flag sources with no coverage in certain bands)
 COVERAGE_USE = True
 COV_FILTS = [f.lower() for f in WEBB_FILTERS]
-COV_APERSIZE = 0.7
 COV_NBAND = 1 # required number of bands with coverage to have flag=0
 COV_NAME = 'jwst'
 COV_SEL_EAZY = True
@@ -314,7 +314,6 @@ COV_USE_PHOT = True # include coverage flag in use_phot conditions
 # COVERAGE FLAGS (flag sources with no coverage in certain bands)
 COVERAGE2_USE = True
 COV2_FILTS = ['f435w','f606w']
-COV2_APERSIZE = 0.7
 COV2_NBAND = 2 # required number of bands with coverage to have flag=0
 COV2_NAME = 'acs'
 COV2_SEL_EAZY = False
@@ -378,10 +377,6 @@ ANBP_USE = True
 ANBP_XMATCH_RADIUS = 3*u.arcsec
 ANBP_MIN_NPIX = 10 
 ANBP_MAX_NPIX = 1000
-
-### BAD KRON RADII
-BK_MINSIZE = 3.5 # arcsec
-BK_SLOPE = 250
 
 ### USER SUPPLED BAD IDs
 BADOBJECT_USE = False

@@ -69,8 +69,8 @@ Every setting is described in [](configuration.md).
 
 ## 4. Run the pipeline
 
-Copy `bin/example.py`, set `DIR_CONFIG` (the folder that holds your `config.py`) and `PATH_APERPY` (the repository's
-`src/`), and switch on the steps you want:
+Copy `bin/pipeline_example.py`, set `DIR_CONFIG` (the folder that holds your `config.py`) and `PATH_APERPY` (the
+repository's `src/`), and switch on the steps you want:
 
 ```python
 resample = True
@@ -114,15 +114,17 @@ it.
 
 | Step | What it does when its output exists (`OVERWRITE = False`) |
 |---|---|
-| background, PSFs, EAZY | skipped, even if the inputs or settings have changed |
+| background, PSFs | skipped, even if the inputs or settings have changed |
+| EAZY | skipped, unless the audit fixes (`EAZY_FIXES`) or the magnitude prior settings changed; see [](photoz.md#rerunning-eazy) |
 | kernels | skipped, even if the PSFs have changed |
 | PSF-matched images | redone if older than the image, weight or kernel |
 | noise-equal detection image | skipped, even if the images have changed |
 | chi-mean detection image | redone only if `positive_only` or the smoothing kernel changed |
-| detection and segmentation map | redone if the detection image or any detection setting changed |
+| detection and segmentation map | redone if the detection image or any detection setting (including `smooth_fact`) changed |
 | combined Kron image (`*_KRON_K*_optavg`, `_opterr`) | redone if older than the PSF-matched images |
 | photometry of each band | redone if older than its images or the detection catalog |
 | combined and SUPER catalogs | always redone |
+| ABC-Kron catalog (`*_SUPER_CATALOG_abckron.fits`) | reused if it was made with the same `ABCKRON_APPLY` from the same SUPER photometry |
 
 "Older" refers to the times of the files, so these steps do not notice a changed setting, such as `KRON_COMBINED_BANDS`
 or `PHOT_APER`. After you change a setting or replace an image, delete the affected products or set `OVERWRITE = True`.

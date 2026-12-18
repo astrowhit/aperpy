@@ -41,15 +41,22 @@ band is split into regions of similar depth, and the noise is fitted in each.
 | `n_regions` | 2 | number of depth regions |
 | `positive_only` | `False` | set negative signal-to-noise to zero before squaring, so negative pixels never add signal |
 | `smooth` | `False` | smooth each band with the detection kernel before squaring, which helps faint, extended sources |
+| `smooth_fact` | $\sum K / \sqrt{\sum K^2}$ | with `smooth`, the factor that `thresh` is multiplied by (see below) |
 
 :::{warning}
 **The meaning of `thresh` changes with `smooth`.** Without it, SEP filters the detection image and compares the
 *filtered* values to `thresh`. Filtering lowers the noise, but SEP does not rescale it, so `thresh = 1` is well above
-1σ. With `smooth`, the image has unit noise after smoothing and SEP does not filter it, so `thresh = 1` is really 1σ.
+1σ. With `smooth`, the image has unit noise after smoothing and SEP does not filter it, so `thresh = 1` would really be
+1σ.
 
-For uncorrelated noise the ratio is $\sum K / \sqrt{\sum K^2}$ for a kernel $K$, or about 5.3 for a Gaussian of
-`kernelfwhm = 3.5` pixels. With `smooth`, start from a `thresh` about that many times higher, and check the number of
-detections on a negative or empty image.
+To keep the same `thresh` comparable, `source_extract.py` multiplies it by `smooth_fact` for a smoothed image. By
+default this is $\sum K / \sqrt{\sum K^2}$ for the kernel $K$, the ratio for uncorrelated noise: about 5.3 for a
+Gaussian of `kernelfwhm = 3.5` pixels. Correlated noise makes the real ratio smaller, so a lower `smooth_fact` may
+match your unsmoothed detections better. Check the number of detections on a negative or empty image. The catalog header
+records the factor used as `DETSFACT`.
+
+If `smooth` in the config and the detection image disagree, `source_extract.py` stops and asks you to run
+`build_detection.py` again.
 :::
 
 ## Detection settings

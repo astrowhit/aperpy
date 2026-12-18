@@ -1,4 +1,4 @@
-import os, sys, glob
+import os, sys
 import multiprocessing
 if __name__ == '__main__':
     multiprocessing.set_start_method('fork')
@@ -7,12 +7,30 @@ DIR_CONFIG = sys.argv[1]
 sys.path.insert(0, DIR_CONFIG)
 import config
 
-# EAZY backend, optional 7th argument: 'standard' (eazy-py as installed) or 'jit' (T. Harvey's numba fork).
-# The backend must be set up before eazy (and numba) are imported.
+# Optional arguments after the template set:
+#   6th, zeropoint iteration: 'none' (the default), 'iterate' (EAZY's iterate_zp_templates) or 'iterate_spatial'
+#        (G. Brammer's bright-source bspline recipe with spatial offsets)
+#   7th, EAZY backend: 'standard' (eazy-py as installed, the default) or 'jit' (T. Harvey's numba fork)
+# With the zeropoint iteration left out, the backend can be given 6th. The backend must be set up before eazy (and
+# numba) are imported.
+ZP_MODE_NAMES = ('none', 'iterate', 'iterate_spatial')
 EAZY_BACKEND_NAMES = ('standard', 'jit')
-BACKEND = sys.argv[7] if len(sys.argv) > 7 else 'standard'
+
+OPTIONAL_ARGS = sys.argv[6:]
+# check if backend option is first optional argument
+if OPTIONAL_ARGS and OPTIONAL_ARGS[0] in EAZY_BACKEND_NAMES:
+    OPTIONAL_ARGS = ['none'] + OPTIONAL_ARGS
+if len(OPTIONAL_ARGS) > 2:
+    raise ValueError(f'eazy_photoz.py takes at most 7 arguments, got extra {OPTIONAL_ARGS[2:]}')
+
+ZP_MODE = OPTIONAL_ARGS[0] if len(OPTIONAL_ARGS) > 0 else 'none'
+if ZP_MODE not in ZP_MODE_NAMES:
+    raise ValueError(f'zeropoint iteration must be one of {ZP_MODE_NAMES}, not {ZP_MODE!r}')
+
+BACKEND = OPTIONAL_ARGS[1] if len(OPTIONAL_ARGS) > 1 else 'standard'
 if BACKEND not in EAZY_BACKEND_NAMES:
     raise ValueError(f'EAZY backend must be one of {EAZY_BACKEND_NAMES}, not {BACKEND!r}')
+
 if BACKEND == 'jit':
     EAZY_JIT_PATH = getattr(config, 'EAZY_JIT_PATH', None)
     EAZY_JIT_THREADS = getattr(config, 'EAZY_JIT_THREADS', None)
@@ -71,7 +89,6 @@ if 'SUPER' not in sys.argv[4]:
 else:
     APERSIZE = 'SUPER'
 TEMPLATES = sys.argv[5]
-ITERATE_ZP = sys.argv[6].lower() in ('true', '1', 'yes', 't')
 # output names: standard keeps the historical names, other backends add their name after the template set
 TEMPLATE_TAG = TEMPLATES if BACKEND == 'standard' else f'{TEMPLATES}_{BACKEND}'
 
@@ -82,7 +99,6 @@ from config import DIR_CATALOGS, DETECTION_GROUPS, TRANSLATE_FNAME, TARGET_ZP, \
                    NBANDS_USE, NBANDS_NAME, NBANDS_SEL_EAZY, NBANDS_NLIM_EAZY, \
                    NBANDS2_USE, NBANDS2_NAME, NBANDS2_SEL_EAZY, NBANDS2_NLIM_EAZY
 
-ITERATE_ZP_LIKE_GABE = getattr(config, 'ITERATE_ZP_LIKE_GABE', False)
 MAG_PRIOR = getattr(config, 'MAG_PRIOR', False)
 
 DET_TYPE = DETECTION_GROUPS[DET_NICKNAME.split('_')[0]]['method']
@@ -107,12 +123,10 @@ if APERSIZE != 'SUPER':
 else:
     nickname = 'SUPER'
 
-if ITERATE_ZP_LIKE_GABE: ITERATE_ZP = False
-
 is_zpiter = ''
-if ITERATE_ZP:
+if ZP_MODE == 'iterate':
     is_zpiter = 'zpiter_'
-elif ITERATE_ZP_LIKE_GABE:
+elif ZP_MODE == 'iterate_spatial':
     is_zpiter = 'zpi-spatial_'
 
 catalog_path = os.path.join(FULLDIR_CATALOGS, f"{PROJECT}_{VERSION}_{DET_NICKNAME.split('_')[0]}_K{KERNEL}_{nickname}_CATALOG.fits")
@@ -280,7 +294,7 @@ if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
     
     main_output_file = ez.param.params['MAIN_OUTPUT_FILE']
 
-    if ITERATE_ZP:
+    if ZP_MODE == 'iterate':
         # EAZY names the pngs it saves during the zeropoint iteration (_zp_NNN.png)
         # after MAIN_OUTPUT_FILE, so point it into ZPITER_PLOT_DIR while iterating
         os.makedirs(ZPITER_PLOT_DIR, exist_ok=True)
@@ -296,7 +310,7 @@ if OVERWRITE or RERUN_SETTINGS or not os.path.exists(zout_name):
                                     save_templates=False, error_residuals=(iter > 0),
                                     NBIN=NBIN, get_spatial_offset=False)
 
-    if ITERATE_ZP_LIKE_GABE:
+    if ZP_MODE == 'iterate_spatial':
         # save spatial offsets specifically to another sub-directory
         os.makedirs(ZPSPATIAL_PLOT_DIR, exist_ok=True)
         

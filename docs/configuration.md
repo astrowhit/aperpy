@@ -141,7 +141,9 @@ See [](photometry.md).
 |---|---|---|
 | `USE_ABCKRON` ○ | `False` | run ABC-Kron after the SUPER catalog |
 | `ABCKRON_APPLY` ○ | `'none'` | `'none'` or `'rescale'` |
-| `ABCKRON_N_INJECT` ○ | 96,000 | number of injected sources |
+| `ABCKRON_N_INJECT` ○ | 96,000 | number of injected sources; a change calibrates again |
+| `ABCKRON_WORKERS` ○ | 8 | number of injection processes; a change calibrates again |
+| `ABCKRON_KEEP_UNCOMPRESSED` ○ | `False` | keep the uncompressed image copies between runs |
 | `ABCKRON_MODEL` ○ | `None` | calibrated model; `None` to calibrate on your field |
 
 ## Flags and matches
@@ -184,17 +186,11 @@ See [](photoz.md).
 | `EAZY_APERS` ○ | all | catalogs to fit |
 | `TEMPLATE_SETS` | | template sets to use |
 | `TEMPLATE_PARAM_FILES` ○ | | your own template sets |
-| `ITERATE_ZP` | `False` | adjust zero points to the templates first |
-| `ITERATE_ZP_LIKE_GABE` ○ | `False` | another recipe for that; replaces `ITERATE_ZP` |
+| `ITERATE_ZP` ○ | `['none']` | zero-point iterations to run: `'none'`, `'iterate'` and/or `'iterate_spatial'` |
 | `EAZY_FLOOR` | `False` | minimum uncertainty of 5%, instead of adding 5% |
 | `MAG_PRIOR` ○ | `False` | use the magnitude prior |
-| `PRIOR_FILE`, `PRIOR_FILTER` ○ | `'F160W'`, `'f160w'` | which prior, and the band to evaluate it in |
+| `PRIOR_FILE`, `PRIOR_FILTER` ○ | `'F160W'`, `'f160w'` | which prior, and the band to evaluate it in; `PRIOR_FILTER` is also the reference band of the zero-point iterations |
 | `EAZY_BACKENDS` ○ | `['standard']` | `'standard'` and/or `'jit'` |
 | `EAZY_JIT_PATH`, `EAZY_JIT_THREADS` ○ | `None` | where the fork is, and its number of threads |
 | `EAZY_FIXES` ○ | `False` | the fork's own corrections |
 | `SN_LIM_EAZY`, `SN_FILT_EAZY` | | signal-to-noise cut for the photo-z figure, and the band it applies to (`'kron'` for the Kron image) |
-
-## Settings that do nothing
-
-These are in the shipped configs, but no script reads them: `ANGLE`, `COV_APERSIZE`, `COV2_APERSIZE`, `BK_MINSIZE` and
-`BK_SLOPE`.
