@@ -80,13 +80,15 @@ class AperpyProducts:
     weights: dict[str, Path]        # native weight map per detection and KRON-image band
 
 
-def aperpy_products(conf: Any, det_nickname: str, kernel: str, catalog: Path | None = None) -> AperpyProducts:
+def aperpy_products(conf: Any, det_nickname: str, kernel: str, aper: str, 
+                    catalog: Path | None = None) -> AperpyProducts:
     """Locate the products of an aperpy-2 run for one detection and kernel.
 
     Args:
         conf: the aperpy config module (or any object with its attributes).
         det_nickname: detection nickname, e.g. "LW_f277w-f356w-f444w".
         kernel: PSF-matching band, e.g. "f444w".
+        aper: aperture string, e.g. "SUPER" or "D032"
         catalog: the catalog to correct; default the run's SUPER catalog.
 
     Raises:
@@ -119,7 +121,7 @@ def aperpy_products(conf: Any, det_nickname: str, kernel: str, catalog: Path | N
         detect_err=det_dir / f"{det_nickname}_opterr.fits{gz}",
         segmap=cat_dir / f"{det_nickname}_SEGMAP.fits{gz}",
         catalog=(Path(catalog) if catalog
-                 else cat_dir / f"{conf.PROJECT}_{conf.VERSION}_{det}_K{kernel}_SUPER_CATALOG_kron.fits"),
+                 else cat_dir / f"{conf.PROJECT}_{conf.VERSION}_{det}_K{kernel}_{aper}_CATALOG_kron.fits"),
         psf_match=Path(conf.DIR_PSFS) / f"{conf.MATCH_BAND.lower()}_psf.fits",
         detect_bands=tuple(group["filters"]),
         psfs={b: Path(conf.DIR_PSFS) / f"{b}_psf.fits" for b in group["filters"]},
@@ -320,14 +322,14 @@ def write_config(conf: Any, det_nickname: str, kernel: str, p: AperpyProducts, w
     return path
 
 
-def prepare(conf: Any, det_nickname: str, kernel: str, work_dir: Path, catalog: Path | None = None,
-            workers: int = 8, inject: int = 96000) -> Path:
+def prepare(conf: Any, det_nickname: str, kernel: str, aper: str, work_dir: Path, 
+            catalog: Path | None = None, workers: int = 8, inject: int = 96000) -> Path:
     """Write the missing inputs and the config of an aperpy-2 run into work_dir; returns the config path.
 
     Gzipped KRON and detection images are copied uncompressed into work_dir/inputs (`uncompressed_copies`); the
     caller removes them with `remove_uncompressed` when ABC-Kron is done.
     """
-    p = aperpy_products(conf, det_nickname, kernel, catalog)
+    p = aperpy_products(conf, det_nickname, kernel, aper, catalog)
     (work_dir / "inputs").mkdir(parents=True, exist_ok=True)
     p = uncompressed_copies(p, work_dir / "inputs")
     write_valid_and_native_psf(p, work_dir / "inputs")

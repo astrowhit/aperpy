@@ -106,8 +106,9 @@ spectroscopic redshifts. See [](photometry.md) and [](flags.md).
 
 Writes the [SUPER catalog](catalogs.md), with the best aperture for each source, and DS9 region files. If switched on,
 the [ABC-Kron totals](photometry.md#abc-kron-totals) and the
-[WFC3/IR correction](photometry.md#wfc3ir-count-rate-nonlinearity) are applied here. ABC-Kron works in `abckron/`
-and writes its diagnostic report to `abckron_report/`, both in the catalog folder.
+[WFC3/IR correction](photometry.md#wfc3ir-count-rate-nonlinearity) are applied here, to the SUPER catalog and the
+single-aperture catalogs. ABC-Kron works in `abckron/` and writes its diagnostic report to `abckron_report/`, both
+in the catalog folder.
 
 ### 9. Photometric redshifts
 

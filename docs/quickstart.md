@@ -124,7 +124,7 @@ it.
 | combined Kron image (`*_KRON_K*_optavg`, `_opterr`) | redone if older than the PSF-matched images |
 | photometry of each band | redone if older than its images or the detection catalog |
 | combined and SUPER catalogs | always redone |
-| ABC-Kron catalog (`*_SUPER_CATALOG_abckron.fits`) | reused if it was made with the same `ABCKRON_APPLY` from the same SUPER photometry |
+| ABC-Kron catalogs (`*_CATALOG_abckron.fits`) | reused if made with the same `ABCKRON_APPLY` and calibration from the same photometry |
 
 "Older" refers to the times of the files, so these steps do not notice a changed setting, such as `KRON_COMBINED_BANDS`
 or `PHOT_APER`. After you change a setting or replace an image, delete the affected products or set `OVERWRITE = True`.

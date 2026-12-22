@@ -125,7 +125,8 @@ already corrected.
 
 [ABC-Kron](https://github.com/ivolabbe/abckron) is an independent way to estimate total fluxes. It injects artificial
 sources into your images, and learns from them how the measured fluxes relate to the true total. With
-`USE_ABCKRON = True` it runs after the SUPER catalog is made:
+`USE_ABCKRON = True` it runs after the SUPER catalog is made, and corrects the SUPER catalog and every single-aperture
+catalog:
 
 | `ABCKRON_APPLY` | Result |
 |---|---|
@@ -133,10 +134,34 @@ sources into your images, and learns from them how the measured fluxes relate to
 | `'rescale'` | fluxes and uncertainties are rescaled; `tot_cor` becomes the ABC-Kron value and `tot_cor_err` is added |
 
 With `'rescale'`, a source without an ABC-Kron value keeps its original correction, and its `tot_cor_err` is NaN. The
-Kron-ellipse flux (`fauto_KRON`) is removed from the catalog. The catalog before ABC-Kron is kept as
-`*_SUPER_CATALOG_kron.fits`, and the one with all ABC-Kron columns as `*_SUPER_CATALOG_abckron.fits`. ABC-Kron's
-diagnostic report (HTML and figures) is in `abckron_report/`. An existing `*_SUPER_CATALOG_abckron.fits` is reused if it
-was made with the same `ABCKRON_APPLY` from the same SUPER photometry.
+Kron-ellipse flux (`fauto_KRON`) is removed from the catalog.
+
+A source has the same ABC-Kron total in every catalog, but each catalog divides it by its own aperture flux on the Kron
+image (`faper_KRON`). So `tot_cor` differs between the catalogs, while the total flux in the Kron band agrees. The
+aperture of a single-aperture catalog comes from its `APER_DIAM` header entry, and that of the SUPER catalog from
+`use_aper`.
+
+Each corrected catalog keeps its usual name, with these files next to it (`<catalog>` is `SUPER` or an aperture such
+as `D032`):
+
+| File | Content |
+|---|---|
+| `*_<catalog>_CATALOG_kron.fits` | the catalog before ABC-Kron |
+| `*_<catalog>_CATALOG_abckron.fits` | the catalog with all ABC-Kron columns |
+| `abckron_report/` | ABC-Kron's diagnostic report (HTML and figures) |
+
+A catalog is replaced only once ABC-Kron has succeeded for it, so a failure leaves it as it was. The SUPER catalog is
+always built from the uncorrected single-aperture catalogs, and if you switch `USE_ABCKRON` off again, those are put
+back under their usual names.
+
+The SUPER catalog goes first: its run calibrates ABC-Kron and measures every detection in your images. The
+single-aperture catalogs reuse both (the measurement is saved as `abckron/totals.fits`) and only match the result to
+their rows by ID, which takes seconds.
+
+An existing `*_abckron.fits` is reused if it was made with the same `ABCKRON_APPLY` from the same photometry, and with
+the same calibration. For the SUPER catalog that means the same `ABCKRON_N_INJECT`, `ABCKRON_WORKERS` and
+`ABCKRON_MODEL`; for a single-aperture catalog, the same calibrated model as the SUPER catalog, compared by a hash of the
+model file. So a change of these settings recalibrates and then corrects every catalog again.
 
 It needs:
 
@@ -157,4 +182,12 @@ run. The copies need as much disk space as the uncompressed images, and the step
 not enough. Fewer workers need less memory, but take longer.
 
 Before it rescales any flux, the step checks the catalog for consistency, and stops without writing if a check fails. The
-log says which.
+log says which, and for which catalog. Two of the checks must pass for the SUPER catalog, but are only logged for a
+single-aperture catalog:
+
+- whether the fluxes are totals that include `tot_cor`, judged by how they correlate with `tot_cor`. The SUPER
+  catalog's rows are copies of the single-aperture catalogs' rows, so its result holds for them too. In a large
+  aperture `tot_cor` varies too little, compared with the colors, for the correlation to tell.
+- whether ABC-Kron's and aperpy's corrections agree for point-like sources (`use_circle = 1`), which tests ABC-Kron's
+  normalization. In a large aperture many small sources count as point-like, and aperpy's totals for them, from an
+  aperture far larger than the source, can rightly differ from ABC-Kron's.

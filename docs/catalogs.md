@@ -85,7 +85,9 @@ Some columns are present only if their setting is on. [](flags.md) explains how 
 
 ## ABC-Kron columns
 
-In `*_SUPER_CATALOG_abckron.fits`, and in the SUPER catalog if `ABCKRON_APPLY = 'none'`:
+In the `*_CATALOG_abckron.fits` files, and in the catalogs themselves if `ABCKRON_APPLY = 'none'`. With `'rescale'`,
+the catalogs instead have ABC-Kron's value in `tot_cor`, its uncertainty in `tot_cor_err`, and `flag_abc = 1` wherever
+any of the bits below is set.
 
 | Column | Meaning |
 |---|---|
@@ -108,6 +110,7 @@ catalog was made. For example:
 | `MW_CORR` | type of Galactic extinction correction |
 | `WFCCORR` | `True` if the WFC3/IR correction was applied |
 | `ABCAPPLY`, `ABCNSRC`, `ABCWRKS` | with `USE_ABCKRON`: how ABC-Kron is applied, and its number of injections and processes |
+| `ABCKMSHA`, `ABCKNINJ`, `ABCKWRKS`, `ABCKMCFG` | after ABC-Kron: hash of the calibrated model, and the injections, processes and `ABCKRON_MODEL` it was made with |
 | `TOTCOR`, `ABCKAPP`, `ABCKSRC`, `ABCKMOD`, `ABCKCHK` | after ABC-Kron: which correction is in `f_X`, how it was applied, a fingerprint of the corrected photometry, the model, and the result of the checks |
 
 ```python

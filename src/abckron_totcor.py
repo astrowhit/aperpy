@@ -39,14 +39,27 @@ Checks, always logged; with --apply rescale or aper a failed check stops the ste
     (a) catalog kind      r = correlation of log10(F / faper_KRON) with log10 tot_cor at S/N > 20, F the flux of the
                           --check-band that the mode multiplies (f_X for rescale, faper_X for aper). Totals that
                           include tot_cor give r >= 0.5 (MINERVA v1.2 LW: 0.90); aperture fluxes |r| <= 0.3.
+                          Required for the SUPER catalog only: its rows are copies of the single-aperture catalogs'
+                          rows, so its result holds for them too, while in a large aperture tot_cor varies too little
+                          against the colors for r to tell (logged there)
     (b) matching, units   matched fraction of the use_phot rows on valid pixels >= 0.95; median faper_KRON / ABC-Kron
                           flux at use_aper within 5% of 1 at S/N > 20 (a wrong unit or position offset shows here)
-    (c) point sources     median tot_cor_abc / tot_cor within 5% of 1 for use_circle rows at S/N > 20
+    (c) point sources     median tot_cor_abc / tot_cor within 5% of 1 for use_circle rows at S/N > 20. Required for
+                          the SUPER catalog only: in a single-aperture catalog (no use_aper column) a large aperture
+                          makes many small sources use_circle, whose aperture totals can rightly differ from
+                          ABC-Kron's; it is logged there, and ABC-Kron's normalization is checked on the SUPER catalog
     (d) integrity         after --apply: units and masks kept, rows without a value unchanged, no finite flux becomes
                           non-finite, no positive flux becomes non-positive
 
-Rows without a value keep their fluxes. ABC-Kron's diagnostic report (HTML and figures) is written to abckron_report/ next to
-the output catalog unless --no-report is given.
+Rows without a value keep their fluxes. ABC-Kron's diagnostic report (HTML and figures) is written to
+abckron_report/ next to the output catalog unless --no-report is given.
+
+ABC-Kron's own measurement (detection, photometry, features and the lookup of each detection's total; about 6 minutes
+for a full mosaic) depends only on the config, the calibrated model and the catalog the config names, not on the catalog
+being corrected. With aperpy's own config it is saved to <catalog dir>/abckron/totals.fits, stamped with those three
+(header ABCCFG, ABCMODEL, ABCCAT). A run with --abckron-config pointing to that config (the single-aperture catalogs
+in make_supercatalog.py) reuses it when the stamp matches; it then writes no report, since the report describes that
+same measurement.
 
 Two ways to use it:
 
@@ -56,7 +69,7 @@ Two ways to use it:
        make_supercatalog.py then calls run_from_config() after writing the SUPER catalog. Nothing else changes.
 
 Usage:
-    python abckron_totcor.py DIR_CONFIG DET_NICKNAME KERNEL [--abckron-model MODEL.json] [--apply {none,rescale,aper}]
+    python abckron_totcor.py DIR_CONFIG DET_NICKNAME KERNEL APER [--abckron-model MODEL.json] [--apply {none,rescale,aper}]
         [--catalog CAT.fits] [--out OUT.fits] [--no-report] [--workers 8] [--check-band f444w] [--force]
         [--abckron-config CFG.toml [--abckron-local LOCAL.toml]]   # a hand-made ABC-Kron config instead
         [--keep-uncompressed]
@@ -112,18 +125,79 @@ def catalog_fingerprint(catalog: Table) -> str:
     return h.hexdigest()
 
 
+def file_sha256(path: str | Path) -> str:
+    """SHA-256 of a file's bytes: identifies a calibrated model, whose file name (model.json) is the same for every
+    calibration."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def model_setting(model: str | Path | None) -> str:
+    """How the model was chosen, as recorded in ABCKMCFG: the --abckron-model given, or 'calibrated'."""
+    return str(Path(model)) if model else "calibrated"
+
+
+TOTALS_CACHE = "totals.fits"   # in <catalog dir>/abckron/: ABC-Kron's per-detection totals, reused across catalogs
+
+
+def totals_stamp(cfg: Any, model: Path) -> dict[str, str]:
+    """What ABC-Kron's per-detection totals depend on: the config (its sha256 with paths: the images, the detection and
+    injection settings and the catalog path), the calibrated model (sha256 of the file) and the columns of the catalog
+    the detections are matched to (`catalog_fingerprint`)."""
+    return {"ABCCFG": cfg.sha256(include_paths=True),
+            "ABCMODEL": file_sha256(model),
+            "ABCCAT": catalog_fingerprint(Table.read(cfg.path(cfg.catalog.path)))}
+
+
+def read_totals_cache(path: Path, stamp: dict[str, str]) -> Table | None:
+    """The cached totals at `path` if its header matches `stamp`, else None."""
+    from astropy.io import fits
+    if not path.is_file():
+        return None
+    try:
+        head = fits.getheader(path, 1)
+    except (OSError, IndexError):
+        return None
+    if any(head.get(k) != v for k, v in stamp.items()):
+        log.info("%s was measured with another config, model or catalog: measuring again", path)
+        return None
+    return Table.read(path)
+
+
+def write_totals_cache(totals: Table, path: Path, stamp: dict[str, str]) -> None:
+    """Save the totals with their stamp (through a temporary name); a failure only costs the reuse."""
+    try:
+        t = Table({c: totals[c] for c in totals.colnames})      # the columns only: ABC-Kron's meta need not be FITS
+        t.meta.update(stamp)
+        part = path.with_name(path.name + ".part")
+        t.write(part, overwrite=True, format="fits")
+        os.replace(part, path)
+        log.info("saved ABC-Kron's totals to %s for the other catalogs", path)
+    except Exception as e:   # noqa: BLE001 (the cache is optional)
+        log.warning("could not save ABC-Kron's totals to %s (%s): the next catalog measures them again", path, e)
+
+
 def abc_flux_unit(zeropoint_ab: float) -> u.Quantity:
     """Flux unit of ABC-Kron's outputs, from the AB zero point of its images (31.4 for nJy, 28.9 for 10 nJy)."""
     return 10 ** (-0.4 * (zeropoint_ab - NJY_ZEROPOINT_AB)) * u.nJy
 
 
 def use_aper_arcsec(catalog: Table) -> np.ndarray:
-    """The catalog's use_aper as diameters in arcsec (aperpy writes it with unit arcsec)."""
-    col = catalog["use_aper"]
-    if col.unit is None:
-        log.warning("use_aper has no unit: read as diameters in arcsec")
-        return np.asarray(col, float)
-    return u.Quantity(col).to_value(u.arcsec)
+    """Each row's color-aperture diameter in arcsec: the use_aper column (SUPER catalog, unit arcsec), or the
+    APER_DIAM header value of a single-aperture catalog."""
+    if "use_aper" in catalog.colnames:
+        col = catalog["use_aper"]
+        if col.unit is None:
+            log.warning("use_aper has no unit: read as diameters in arcsec")
+            return np.asarray(col, float)
+        return u.Quantity(col).to_value(u.arcsec)
+    aper_diam = catalog.meta.get("APER_DIAM")
+    if isinstance(aper_diam, tuple):          # read_table keeps card comments as (value, comment)
+        aper_diam = aper_diam[0]
+    try:
+        return np.full(len(catalog), float(aper_diam))
+    except (TypeError, ValueError):
+        raise ValueError(f"catalog has no use_aper column and APER_DIAM is {aper_diam!r}, not a diameter in "
+                         "arcsec: rerun combine_catalogs_kronlike.py") from None
 
 
 def aperture_index(use_aper: np.ndarray, diameters_arcsec: tuple[float, ...]) -> np.ndarray:
@@ -270,8 +344,11 @@ def _finite_pos(*a: np.ndarray) -> np.ndarray:
 
 
 def check_kind(flux: np.ndarray, faper_kron: np.ndarray, tot_cor: np.ndarray, sel: np.ndarray, mode: str,
-               column: str) -> Check:
-    """(a) Whether `flux` (the column the mode multiplies) holds totals with tot_cor or aperture fluxes."""
+               column: str, required: bool = True) -> Check:
+    """(a) Whether `flux` (the column the mode multiplies) holds totals with tot_cor or aperture fluxes.
+
+    required=False (single-aperture catalogs): the result is reported, but the check never fails.
+    """
     m = sel & _finite_pos(flux, faper_kron, tot_cor)
     if m.sum() < 30:
         return Check("catalog kind", mode == "none", f"only {m.sum()} rows to test {column}")
@@ -281,8 +358,11 @@ def check_kind(flux: np.ndarray, faper_kron: np.ndarray, tot_cor: np.ndarray, se
     else:
         kind = "aperture fluxes" if abs(r) <= R_APER_MAX else "unclear"
     ok = {"rescale": r >= R_TOTALS_MIN, "aper": abs(r) <= R_APER_MAX}.get(mode, True)
-    return Check("catalog kind", ok, f"r(log10 {column} / faper_KRON, log10 tot_cor) = {r:.2f} over {m.sum()} rows: "
-                                     f"{column} looks like {kind}; --apply {mode}")
+    text = (f"r(log10 {column} / faper_KRON, log10 tot_cor) = {r:.2f} over {m.sum()} rows: {column} looks like {kind}; "
+            f"--apply {mode}")
+    if not required:
+        return Check("catalog kind", True, f"not required for a single-aperture catalog: {text}")
+    return Check("catalog kind", ok, text)
 
 
 def check_match(tot_cor_abc: np.ndarray, use_phot: np.ndarray, on_valid: np.ndarray | None) -> Check:
@@ -307,14 +387,22 @@ def check_aperture_flux(check: np.ndarray, sel: np.ndarray) -> Check:
                  f"{100 * RATIO_TOL:.0f}% of 1)")
 
 
-def check_points(tot_cor_abc: np.ndarray, tot_cor: np.ndarray, point: np.ndarray | None, sel: np.ndarray) -> Check:
-    """(c) Median tot_cor_abc / tot_cor of point-like rows (aperpy use_circle) at high S/N."""
+def check_points(tot_cor_abc: np.ndarray, tot_cor: np.ndarray, point: np.ndarray | None, sel: np.ndarray,
+                 required: bool = True) -> Check:
+    """(c) Median tot_cor_abc / tot_cor of point-like rows (aperpy use_circle) at high S/N.
+
+    required=False (single-aperture catalogs): the ratio is reported, but the check never fails.
+    """
     if point is None:
         return Check("point sources", True, "not tested (no use_circle column)")
     m = sel & point & _finite_pos(tot_cor_abc, tot_cor)
     if m.sum() < 10:
         return Check("point sources", True, f"not tested (only {m.sum()} use_circle rows)")
     med = float(np.median(tot_cor_abc[m] / tot_cor[m]))
+    if not required:
+        return Check("point sources", True,
+                     f"not required for a single-aperture catalog: median tot_cor_abc / tot_cor = {med:.3f} over "
+                     f"{m.sum()} use_circle rows")
     return Check("point sources", abs(med - 1) <= RATIO_TOL,
                  f"median tot_cor_abc / tot_cor = {med:.3f} over {m.sum()} use_circle rows (within "
                  f"{100 * RATIO_TOL:.0f}% of 1)")
@@ -355,25 +443,38 @@ def on_valid_pixels(catalog: Table, valid_path: Path) -> np.ndarray | None:
     return out
 
 
-def run_from_config(dir_config: str | Path, det_nickname: str, kernel: str) -> None:
+def run_from_config(dir_config: str | Path, det_nickname: str, kernel: str, aper: str, 
+                    keep_uncompressed: bool = False, reuse_config: bool = False) -> None:
     """Pipeline hook, called by make_supercatalog.py when the config sets USE_ABCKRON = True.
 
     Reads ABCKRON_APPLY ('none', 'rescale' or 'aper'; default 'none'), ABCKRON_MODEL (a calibrated model, or None
     to calibrate the field), ABCKRON_N_INJECT (realistic injections; default 96000), ABCKRON_WORKERS (injection
     processes; default 8) and ABCKRON_KEEP_UNCOMPRESSED (keep the uncompressed image copies; default False) from the
-    config and runs the step on the SUPER catalog just written. ABC-Kron counts the number of workers as part of its
-    configuration, so a change of ABCKRON_WORKERS (like one of ABCKRON_N_INJECT) recalibrates the field.
+    config and runs the step on the catalog `aper` ('SUPER' or e.g. 'D032'; its uncorrected <name>_kron.fits).
+    ABC-Kron counts the number of workers as part of its configuration, so a change of ABCKRON_WORKERS (like one of
+    ABCKRON_N_INJECT) recalibrates the field.
+
+    reuse_config: use the ABC-Kron config that the SUPER catalog's run wrote (<catalog dir>/abckron/abckron.toml)
+    instead of writing one for this catalog. A single-aperture catalog needs this: `prepare` takes the
+    growth-curve normalization from catalog rows at two or more of ABC-Kron's apertures, which only the SUPER catalog
+    has. The calibrated model of that config is reused, and ABC-Kron's totals are matched to this catalog by id.
     """
     import config
 
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    argv = [str(dir_config), det_nickname, kernel, 
+    argv = [str(dir_config), det_nickname, kernel, aper,
             "--apply", getattr(config, "ABCKRON_APPLY", "none"),
             "--inject", str(int(getattr(config, "ABCKRON_N_INJECT", 96000))),
             "--workers", str(int(getattr(config, "ABCKRON_WORKERS", 8)))]
-    if getattr(config, "ABCKRON_KEEP_UNCOMPRESSED", False):
+    if keep_uncompressed:
         argv += ["--keep-uncompressed"]
+    if reuse_config:
+        import abckron_inputs
+        work_dir = abckron_inputs.aperpy_products(config, det_nickname, kernel, aper).catalog.parent / "abckron"
+        if not (work_dir / "abckron.toml").is_file():
+            raise FileNotFoundError(f"{work_dir / 'abckron.toml'} is missing: run ABC-Kron on the SUPER catalog first")
+        argv += ["--abckron-config", str(work_dir / "abckron.toml")]
     if getattr(config, "ABCKRON_MODEL", None):
         argv += ["--abckron-model", str(config.ABCKRON_MODEL)]
     main(argv)
@@ -384,6 +485,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("dir_config", type=Path, help="aperpy config directory (holds config.py)")
     ap.add_argument("det_nickname", help="detection nickname, e.g. LW_f277w-f356w-f444w")
     ap.add_argument("kernel", help="PSF-matching band of the catalog, e.g. f444w")
+    ap.add_argument("aper", help="catalog color aperture, e.g. SUPER or D032")
     ap.add_argument("--catalog", type=Path, default=None, help="catalog to correct (default: the run's SUPER catalog)")
     ap.add_argument("--abckron-model", type=Path, default=None,
                     help="calibrated ABC-Kron model (JSON); default: calibrate the field (cached)")
@@ -406,7 +508,7 @@ def main(argv: list[str] | None = None) -> None:
                     help="keep the uncompressed copies of gzipped images in <catalog dir>/abckron/inputs/ afterwards")
     ap.add_argument("--out", type=Path, default=None,
                     help=("output catalog (default: CATALOG with '_kron' removed and '_abckron' appended, "
-                         "e.g. X_SUPER_CATALOG_kron.fits -> X_SUPER_CATALOG_abckron.fits)"))
+                         "e.g. X_<aperture>_CATALOG_kron.fits -> X_<aperture>_CATALOG_abckron.fits)"))
     ap.add_argument("--no-report", action="store_true", help="skip the ABC-Kron diagnostic report")
     args = ap.parse_args(argv)
     import sys
@@ -427,13 +529,17 @@ def main(argv: list[str] | None = None) -> None:
     sys.path.insert(0, str(args.dir_config))
     import config as conf
 
-    products = abckron_inputs.aperpy_products(conf, args.det_nickname, args.kernel, args.catalog)
+    products = abckron_inputs.aperpy_products(conf, args.det_nickname, args.kernel, args.aper, args.catalog)
+    log.info("ABC-Kron total-flux correction of %s", products.catalog.name)
     work_dir = products.catalog.parent / "abckron"
+    # aperpy's own config (written by prepare for this catalog, or by another catalog's run): its totals are cached
+    own_config = args.abckron_config is None or Path(args.abckron_config).resolve().parent == work_dir.resolve()
     if args.abckron_config is not None:
         cfg_path = args.abckron_config
     else:
-        cfg_path = abckron_inputs.prepare(conf, args.det_nickname, args.kernel, work_dir, products.catalog,
-                                          workers=args.workers, inject=args.inject)
+        cfg_path = abckron_inputs.prepare(conf, args.det_nickname, args.kernel, args.aper, work_dir, 
+                                          products.catalog, workers=args.workers, inject=args.inject)
+    model_given = args.abckron_model
     model = args.abckron_model
     if model is None:
         model = abckron_inputs.calibrated_model(cfg_path, work_dir / "runs", " ".join(sys.argv), args.abckron_local)
@@ -442,8 +548,24 @@ def main(argv: list[str] | None = None) -> None:
     out = args.out or products.catalog.with_name(products.catalog.stem.replace("_kron", "") + '_abckron.fits')
     apcols = list(cfg.aperture_columns)
     keep = ("det_id", "cat_id", "cat_match_dist", "x", "y", "selected", *apcols)
-    report_dir = None if args.no_report else out.with_name("abckron_report")
-    totals = abckron.catalog_totals(cfg, model, keep=keep, report_dir=report_dir)
+    report_dir, totals, stamp = None, None, None
+    cache = work_dir / TOTALS_CACHE
+    if own_config:
+        stamp = totals_stamp(cfg, model)
+        if args.abckron_config is not None:            # another catalog's run may have measured them already
+            totals = read_totals_cache(cache, stamp)
+            if totals is not None:
+                log.info("reusing ABC-Kron's totals from %s (same config, model and matched catalog); "
+                         "no ABC-Kron report for this catalog", cache)
+    if totals is None:
+        if own_config and args.abckron_config is not None:
+            # the config reads the uncompressed image copies in inputs/, which may have been removed since another
+            # catalog's run; rewrite any that are missing or out of date
+            abckron_inputs.uncompressed_copies(products, work_dir / "inputs")
+        report_dir = None if args.no_report else out.with_name("abckron_report")   # one per catalog folder
+        totals = abckron.catalog_totals(cfg, model, keep=keep, report_dir=report_dir)
+        if own_config:
+            write_totals_cache(totals, cache, stamp)
     if args.abckron_config is None and not args.keep_uncompressed:
         abckron_inputs.remove_uncompressed(work_dir / "inputs")    # ABC-Kron is done with the images
     from catalog_meta import _fit_comment, read_table
@@ -460,12 +582,14 @@ def main(argv: list[str] | None = None) -> None:
     band_col = (args.aper_template if args.apply == "aper" else "f_{band}").format(band=args.check_band)
     if band_col not in catalog.colnames:
         raise SystemExit(f"--check-band {args.check_band}: no column {band_col}")
+    single_aperture = "use_aper" not in catalog.colnames     # checks (a) and (c) are required for the SUPER only
     checks = [check_kind(np.asarray(np.ma.filled(catalog[band_col], np.nan), float), fk, tot_cor, hi, args.apply,
-                         band_col),
+                         band_col, required=not single_aperture),
               check_match(tc, use_phot, on_valid_pixels(catalog, cfg.image_path("valid"))),
               check_aperture_flux(check, hi),
               check_points(tc, tot_cor, np.asarray(catalog["use_circle"]) == 1
-                           if "use_circle" in catalog.colnames else None, hi)]
+                           if "use_circle" in catalog.colnames else None, hi,
+                           required=not single_aperture)]
     add_columns(catalog, tc, tc_err, flag)
     n_changed = 0
     if args.apply != "none":
@@ -478,16 +602,21 @@ def main(argv: list[str] | None = None) -> None:
             n_changed = apply_aper(catalog, tc, args.aper_template, args.aper_err_template)
         checks.append(check_integrity(before, catalog, tc))
     for c in checks:
-        (log.info if c.ok else log.warning)("check %-14s %s: %s", c.name, "ok" if c.ok else "FAILED", c.text)
+        (log.info if c.ok else log.warning)("check %-14s %s: %s (%s)", c.name, "ok" if c.ok else "FAILED", c.text,
+                                            products.catalog.name)
     failed = [c.name for c in checks if not c.ok]
     if failed and args.apply != "none" and not args.force:
-        raise SystemExit(f"--apply {args.apply}: checks failed ({', '.join(failed)}); nothing written. Inspect the "
-                         "log, then rerun with --force to write anyway")
+        raise SystemExit(f"{products.catalog.name}, --apply {args.apply}: checks failed ({', '.join(failed)}); "
+                         "nothing written. Inspect the log, then rerun with --force to write anyway")
     cards = {"TOTCOR": ("abckron" if args.apply != "none" else "aperpy", "total correction in f_X: abckron or aperpy"),
              "ABCKAPP": (args.apply, "how tot_cor_abc was applied (--apply)"),
              "ABCKSRC": (source_fingerprint, "column fingerprint of the corrected catalog"),
              "ABCKVER": (abckron.__version__, "ABC-Kron version"),
              "ABCKMOD": (Path(model).name, "ABC-Kron calibrated model"),
+             "ABCKMSHA": (file_sha256(model), "sha256 of the calibrated model file"),
+             "ABCKMCFG": (model_setting(model_given), "--abckron-model, or calibrated"),
+             "ABCKNINJ": (int(args.inject), "injections for the calibration (--inject)"),
+             "ABCKWRKS": (int(args.workers), "injection processes (--workers)"),
              "ABCKDEN": (args.kron_aper_column, "denominator of tot_cor_abc"),
              "ABCKCHK": (("failed: " + ",".join(failed)) if failed else "ok", "ABC-Kron sanity checks")}
     catalog.meta.update({k: (v, _fit_comment(k, v, c)) for k, (v, c) in cards.items()})

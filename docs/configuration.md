@@ -139,7 +139,7 @@ See [](photometry.md).
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `USE_ABCKRON` ○ | `False` | run ABC-Kron after the SUPER catalog |
+| `USE_ABCKRON` ○ | `False` | correct the SUPER and single-aperture catalogs with ABC-Kron |
 | `ABCKRON_APPLY` ○ | `'none'` | `'none'` or `'rescale'` |
 | `ABCKRON_N_INJECT` ○ | 96,000 | number of injected sources; a change calibrates again |
 | `ABCKRON_WORKERS` ○ | 8 | number of injection processes; a change calibrates again |
